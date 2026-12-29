@@ -1,0 +1,1692 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+use wgpu::util::DeviceExt;
+use winit::window::Window;
+
+use crate::assets::{
+    BREED_SPECS, CatPartKind, CatRigAsset, LoadedImageRgba, MAX_BONES, load_rgba_image,
+};
+use crate::game::GameWorld;
+use crate::num::{u16_count_to_f32, u32_dim_to_f32, u32_to_usize_sat, usize_to_u32_sat};
+use crate::room_3d::{RoomTextureKind, RoomVertex, build_living_room_scene, generate_room_texture};
+
+const SHADOW_SIZE: u32 = 1024;
+const MSAA_SAMPLES: u32 = 4;
+const FUR_SHELL_COUNT: usize = 16;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct FrameUniform {
+    view_proj: [[f32; 4]; 4],
+    light_view_proj: [[f32; 4]; 4],
+    camera_pos: [f32; 4],
+    sun_dir: [f32; 4],
+    sun_color: [f32; 4],
+    sky_color: [f32; 4],
+    ground_color: [f32; 4],
+    rim_dir: [f32; 4],
+    rim_color: [f32; 4],
+    lamp_pos_intensity: [f32; 4],
+    exposure_and_sunbeam: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct ShadowUniform {
+    light_view_proj: [[f32; 4]; 4],
+    model: [[f32; 4]; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct RoomModelUniform {
+    model: [[f32; 4]; 4],
+    tint_roughness: [f32; 4],
+    uv_scale_emissive: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct CatModelUniform {
+    model: [[f32; 4]; 4],
+    tint_roughness: [f32; 4],
+    fur_params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct BoneUniform {
+    mats: [[[f32; 4]; 4]; MAX_BONES],
+}
+
+struct GpuRoomPart {
+    name: &'static str,
+    vertex_buf: wgpu::Buffer,
+    index_buf: wgpu::Buffer,
+    index_count: u32,
+    uniform_buf: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    shadow_uniform_buf: wgpu::Buffer,
+    shadow_bind_group: wgpu::BindGroup,
+    tint: [f32; 3],
+    roughness: f32,
+    uv_scale: [f32; 2],
+    emissive: f32,
+    base_model: Mat4,
+    casts_shadow: bool,
+}
+
+struct GpuCatPart {
+    kind: CatPartKind,
+    vertex_buf: wgpu::Buffer,
+    index_buf: wgpu::Buffer,
+    index_count: u32,
+    uniform_buf: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+struct FurShellDraw {
+    uniform_buf: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    shell_h: f32,
+}
+
+pub struct CatRenderer3d {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: Option<wgpu::Surface<'static>>,
+    surface_config: Option<wgpu::SurfaceConfiguration>,
+    color_format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+    minimized: bool,
+    msaa_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    shadow_view: wgpu::TextureView,
+    frame_uniform_buf: wgpu::Buffer,
+    frame_bind_group: wgpu::BindGroup,
+    bones_uniform_buf: wgpu::Buffer,
+    bones_bind_group: wgpu::BindGroup,
+    cat_shadow_uniform_buf: wgpu::Buffer,
+    cat_shadow_bind_group: wgpu::BindGroup,
+    shadow_static_pipeline: wgpu::RenderPipeline,
+    shadow_skinned_pipeline: wgpu::RenderPipeline,
+    room_pipeline: wgpu::RenderPipeline,
+    cat_solid_pipeline: wgpu::RenderPipeline,
+    cat_cornea_pipeline: wgpu::RenderPipeline,
+    cat_fur_pipeline: wgpu::RenderPipeline,
+    cat_mat_layout: wgpu::BindGroupLayout,
+    linear_sampler: wgpu::Sampler,
+    normal_view: wgpu::TextureView,
+    coat_views: Vec<wgpu::TextureView>,
+    iris_views: BTreeMap<String, wgpu::TextureView>,
+    room_parts: Vec<GpuRoomPart>,
+    cat_parts: Vec<GpuCatPart>,
+    fur_shells: Vec<FurShellDraw>,
+    loaded_breed_idx: usize,
+    pub rig: CatRigAsset,
+}
+
+impl std::fmt::Debug for CatRenderer3d {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatRenderer3d")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("cat_parts", &self.cat_parts.len())
+            .field("room_parts", &self.room_parts.len())
+            .field("fur_shells", &self.fur_shells.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CatRenderer3d {
+    pub fn new_headless(
+        width: u32,
+        height: u32,
+        rig: CatRigAsset,
+        tex_dir: &Path,
+        normal_path: &Path,
+    ) -> Result<Self, String> {
+        let clamped_w = width.max(1);
+        let clamped_h = height.max(1);
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+        let adapter = request_best_adapter(&instance, None)
+            .ok_or_else(|| "no compatible Vulkan/DX12/Metal 3D GPU adapter found".to_owned())?;
+
+        Self::init_with_adapter(InitTarget {
+            adapter: &adapter,
+            surface_bundle: None,
+            color_format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            width: clamped_w,
+            height: clamped_h,
+            rig,
+            tex_dir,
+            normal_path,
+        })
+    }
+
+    pub fn new_windowed(
+        window: Arc<Window>,
+        rig: CatRigAsset,
+        tex_dir: &Path,
+        normal_path: &Path,
+    ) -> Result<Self, String> {
+        let size = window.inner_size();
+        let width = size.width.max(1);
+        let height = size.height.max(1);
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+        let surface = instance
+            .create_surface(window)
+            .map_err(|err| format!("failed to create wgpu window surface: {err}"))?;
+        let adapter = request_best_adapter(&instance, Some(&surface))
+            .ok_or_else(|| "no compatible 3D GPU adapter for desktop window".to_owned())?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(wgpu::TextureFormat::is_srgb)
+            .or_else(|| caps.formats.first().copied())
+            .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
+
+        Self::init_with_adapter(InitTarget {
+            adapter: &adapter,
+            surface_bundle: Some((surface, caps)),
+            color_format: format,
+            width,
+            height,
+            rig,
+            tex_dir,
+            normal_path,
+        })
+    }
+
+    fn init_with_adapter(target: InitTarget<'_>) -> Result<Self, String> {
+        let (device, queue) = pollster::block_on(target.adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some("cat_desktop_3d_device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                memory_hints: wgpu::MemoryHints::Performance,
+            },
+            None,
+        ))
+        .map_err(|err| format!("failed to request wgpu device: {err}"))?;
+
+        let (surface, surface_config) = configure_surface(
+            &device,
+            target.surface_bundle,
+            target.color_format,
+            target.width,
+            target.height,
+        );
+        let (msaa_view, depth_view) =
+            create_screen_targets(&device, target.color_format, target.width, target.height);
+        let (shadow_view, shadow_sampler, linear_sampler) = create_shadow_and_samplers(&device);
+        let layouts = create_bind_layouts(&device);
+        let shared = create_shared_uniforms(&device, &layouts, &shadow_view, &shadow_sampler);
+        let pipes = create_render_pipelines(&device, &layouts, target.color_format);
+        let textures = upload_all_textures(&device, &queue, target.tex_dir, target.normal_path)?;
+        let room_parts =
+            upload_room_parts(&device, &layouts, &textures.room_tex_map, &linear_sampler)?;
+        let (cat_parts, fur_shells) = upload_cat_and_fur(
+            &device,
+            &target.rig,
+            &layouts.cat_mat,
+            &textures,
+            &linear_sampler,
+        )?;
+
+        Ok(Self {
+            device,
+            queue,
+            surface,
+            surface_config,
+            color_format: target.color_format,
+            width: target.width,
+            height: target.height,
+            minimized: false,
+            msaa_view,
+            depth_view,
+            shadow_view,
+            frame_uniform_buf: shared.frame_uniform_buf,
+            frame_bind_group: shared.frame_bind_group,
+            bones_uniform_buf: shared.bones_uniform_buf,
+            bones_bind_group: shared.bones_bind_group,
+            cat_shadow_uniform_buf: shared.cat_shadow_uniform_buf,
+            cat_shadow_bind_group: shared.cat_shadow_bind_group,
+            shadow_static_pipeline: pipes.shadow_static,
+            shadow_skinned_pipeline: pipes.shadow_skinned,
+            room_pipeline: pipes.room,
+            cat_solid_pipeline: pipes.cat_solid,
+            cat_cornea_pipeline: pipes.cat_cornea,
+            cat_fur_pipeline: pipes.cat_fur,
+            cat_mat_layout: layouts.cat_mat,
+            linear_sampler,
+            normal_view: textures.normal_view,
+            coat_views: textures.coat_views,
+            iris_views: textures.iris_views,
+            room_parts,
+            cat_parts,
+            fur_shells,
+            loaded_breed_idx: usize::MAX,
+            rig: target.rig,
+        })
+    }
+
+    pub fn resize(&mut self, new_width: u32, new_height: u32) {
+        if new_width == 0 || new_height == 0 {
+            self.minimized = true;
+            return;
+        }
+        self.minimized = false;
+        self.width = new_width;
+        self.height = new_height;
+        if let (Some(surf), Some(cfg)) = (self.surface.as_ref(), self.surface_config.as_mut()) {
+            cfg.width = new_width;
+            cfg.height = new_height;
+            surf.configure(&self.device, cfg);
+        }
+        let (mv, dv) =
+            create_screen_targets(&self.device, self.color_format, new_width, new_height);
+        self.msaa_view = mv;
+        self.depth_view = dv;
+    }
+
+    #[must_use]
+    pub fn is_minimized(&self) -> bool {
+        self.minimized
+    }
+
+    #[must_use]
+    pub fn aspect(&self) -> f32 {
+        u32_dim_to_f32(self.width) / u32_dim_to_f32(self.height).max(1.0)
+    }
+
+    fn sync_breed_textures(&mut self, breed_idx: usize) {
+        if self.loaded_breed_idx == breed_idx {
+            return;
+        }
+        let spec = BREED_SPECS.get(breed_idx).unwrap_or(&BREED_SPECS[0]);
+        let Some(coat_v) = self
+            .coat_views
+            .get(breed_idx)
+            .or_else(|| self.coat_views.first())
+        else {
+            return;
+        };
+        let iris_l = self.iris_views.get(spec.iris_left).unwrap_or(coat_v);
+        let iris_r = self.iris_views.get(spec.iris_right).unwrap_or(coat_v);
+
+        for part in &mut self.cat_parts {
+            let tv = match part.kind {
+                CatPartKind::IrisLeft => iris_l,
+                CatPartKind::IrisRight => iris_r,
+                _ => coat_v,
+            };
+            part.bind_group = make_cat_mat_bg(
+                &self.device,
+                &self.cat_mat_layout,
+                &part.uniform_buf,
+                tv,
+                &self.normal_view,
+                &self.linear_sampler,
+            );
+        }
+        for sh in &mut self.fur_shells {
+            sh.bind_group = make_cat_mat_bg(
+                &self.device,
+                &self.cat_mat_layout,
+                &sh.uniform_buf,
+                coat_v,
+                &self.normal_view,
+                &self.linear_sampler,
+            );
+        }
+        self.loaded_breed_idx = breed_idx;
+    }
+
+    fn update_gpu_uniforms(&mut self, world: &GameWorld) {
+        self.sync_breed_textures(world.breed_index);
+        let lit = world.lighting();
+        let aspect = self.aspect();
+        let view_proj = world.view_proj(aspect);
+
+        let light_pos = world.cat_pos + lit.sun_dir * 3.0;
+        let light_view = Mat4::look_at_rh(
+            light_pos,
+            world.cat_pos + Vec3::new(0.0, 0.18, 0.0),
+            Vec3::Y,
+        );
+        let light_proj = Mat4::orthographic_rh(-1.8, 1.8, -1.8, 1.8, 0.2, 8.5);
+        let light_vp = light_proj * light_view;
+
+        let cam_pos = world.camera_position();
+        let frame_u = FrameUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            light_view_proj: light_vp.to_cols_array_2d(),
+            camera_pos: [cam_pos.x, cam_pos.y, cam_pos.z, 1.0],
+            sun_dir: [lit.sun_dir.x, lit.sun_dir.y, lit.sun_dir.z, 0.0],
+            sun_color: [lit.sun_color.x, lit.sun_color.y, lit.sun_color.z, 1.0],
+            sky_color: [lit.sky_color.x, lit.sky_color.y, lit.sky_color.z, 1.0],
+            ground_color: [
+                lit.ground_color.x,
+                lit.ground_color.y,
+                lit.ground_color.z,
+                1.0,
+            ],
+            rim_dir: [lit.rim_dir.x, lit.rim_dir.y, lit.rim_dir.z, 0.0],
+            rim_color: [lit.rim_color.x, lit.rim_color.y, lit.rim_color.z, 1.0],
+            lamp_pos_intensity: [
+                lit.lamp_pos.x,
+                lit.lamp_pos.y,
+                lit.lamp_pos.z,
+                lit.lamp_intensity,
+            ],
+            exposure_and_sunbeam: [lit.exposure, 0.02, 0.06, lit.sunbeam_strength],
+        };
+        self.queue
+            .write_buffer(&self.frame_uniform_buf, 0, bytemuck::bytes_of(&frame_u));
+
+        let bone_mats = world.skeleton.compute_skin_matrices(&self.rig);
+        let bones_u = BoneUniform { mats: bone_mats };
+        self.queue
+            .write_buffer(&self.bones_uniform_buf, 0, bytemuck::bytes_of(&bones_u));
+
+        let cat_model = world.cat_model_matrix();
+        let cat_shadow_u = ShadowUniform {
+            light_view_proj: light_vp.to_cols_array_2d(),
+            model: cat_model.to_cols_array_2d(),
+        };
+        self.queue.write_buffer(
+            &self.cat_shadow_uniform_buf,
+            0,
+            bytemuck::bytes_of(&cat_shadow_u),
+        );
+
+        self.update_room_uniforms(world, light_vp);
+        self.update_cat_uniforms(world, cat_model);
+    }
+
+    fn update_room_uniforms(&self, world: &GameWorld, light_vp: Mat4) {
+        for part in &self.room_parts {
+            let mut model = part.base_model;
+            let mut emissive = part.emissive;
+            let mut tint = part.tint;
+            if part.name == "FoodMound" {
+                let fy = world.food_fill.clamp(0.02, 1.0);
+                model = Mat4::from_translation(Vec3::new(0.56, 0.030, 0.34))
+                    * Mat4::from_scale(Vec3::new(1.0, fy, 1.0))
+                    * Mat4::from_translation(Vec3::new(-0.56, -0.030, -0.34));
+            } else if part.name == "LampShade" {
+                emissive = if world.lamp_on { 0.85 } else { 0.0 };
+            } else if part.name == "WindowSky" {
+                match world.time_of_day {
+                    crate::game::TimeOfDay::Morning => {
+                        tint = [0.85, 0.94, 1.0];
+                        emissive = 0.82;
+                    }
+                    crate::game::TimeOfDay::GoldenSunset => {
+                        tint = [1.0, 0.68, 0.42];
+                        emissive = 0.88;
+                    }
+                    crate::game::TimeOfDay::CozyNight => {
+                        tint = [0.16, 0.22, 0.42];
+                        emissive = 0.32;
+                    }
+                }
+            }
+            let ru = RoomModelUniform {
+                model: model.to_cols_array_2d(),
+                tint_roughness: [tint[0], tint[1], tint[2], part.roughness],
+                uv_scale_emissive: [part.uv_scale[0], part.uv_scale[1], emissive, 0.0],
+            };
+            self.queue
+                .write_buffer(&part.uniform_buf, 0, bytemuck::bytes_of(&ru));
+            let su = ShadowUniform {
+                light_view_proj: light_vp.to_cols_array_2d(),
+                model: model.to_cols_array_2d(),
+            };
+            self.queue
+                .write_buffer(&part.shadow_uniform_buf, 0, bytemuck::bytes_of(&su));
+        }
+    }
+
+    fn update_cat_uniforms(&self, world: &GameWorld, cat_model: Mat4) {
+        let breed = world.current_breed();
+        for part in &self.cat_parts {
+            let (mode, tint) = match part.kind {
+                CatPartKind::Body => (0.0_f32, [1.0, 1.0, 1.0]),
+                CatPartKind::IrisLeft | CatPartKind::IrisRight => (1.0, [1.0, 1.0, 1.0]),
+                CatPartKind::Cornea => (2.0, [1.0, 1.0, 1.0]),
+                CatPartKind::Eyelid => (3.0, breed.eyelid_rgb),
+                CatPartKind::Whiskers => (3.0, [0.96, 0.94, 0.90]),
+            };
+            let cu = CatModelUniform {
+                model: cat_model.to_cols_array_2d(),
+                tint_roughness: [tint[0], tint[1], tint[2], 0.85],
+                fur_params: [0.0, breed.fur_scale, mode, world.elapsed_secs],
+            };
+            self.queue
+                .write_buffer(&part.uniform_buf, 0, bytemuck::bytes_of(&cu));
+        }
+
+        for sh in &self.fur_shells {
+            let cu = CatModelUniform {
+                model: cat_model.to_cols_array_2d(),
+                tint_roughness: [1.0, 1.0, 1.0, 0.92],
+                fur_params: [sh.shell_h, breed.fur_scale, 0.0, world.elapsed_secs],
+            };
+            self.queue
+                .write_buffer(&sh.uniform_buf, 0, bytemuck::bytes_of(&cu));
+        }
+    }
+
+    fn encode_shadow_pass(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadow_pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.shadow_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        spass.set_pipeline(&self.shadow_static_pipeline);
+        for part in &self.room_parts {
+            if !part.casts_shadow {
+                continue;
+            }
+            spass.set_bind_group(0, &part.shadow_bind_group, &[]);
+            spass.set_vertex_buffer(0, part.vertex_buf.slice(..));
+            spass.set_index_buffer(part.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            spass.draw_indexed(0..part.index_count, 0, 0..1);
+        }
+        spass.set_pipeline(&self.shadow_skinned_pipeline);
+        spass.set_bind_group(0, &self.cat_shadow_bind_group, &[]);
+        spass.set_bind_group(1, &self.bones_bind_group, &[]);
+        for part in &self.cat_parts {
+            if part.kind != CatPartKind::Body {
+                continue;
+            }
+            spass.set_vertex_buffer(0, part.vertex_buf.slice(..));
+            spass.set_index_buffer(part.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            spass.draw_indexed(0..part.index_count, 0, 0..1);
+        }
+    }
+
+    fn encode_main_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        resolve_target: &wgpu::TextureView,
+        clear_rgba: [f64; 4],
+    ) {
+        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("main_3d_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.msaa_view,
+                resolve_target: Some(resolve_target),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: clear_rgba[0],
+                        g: clear_rgba[1],
+                        b: clear_rgba[2],
+                        a: clear_rgba[3],
+                    }),
+                    store: wgpu::StoreOp::Discard,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        rpass.set_pipeline(&self.room_pipeline);
+        rpass.set_bind_group(0, &self.frame_bind_group, &[]);
+        for part in &self.room_parts {
+            rpass.set_bind_group(1, &part.bind_group, &[]);
+            rpass.set_vertex_buffer(0, part.vertex_buf.slice(..));
+            rpass.set_index_buffer(part.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            rpass.draw_indexed(0..part.index_count, 0, 0..1);
+        }
+
+        rpass.set_pipeline(&self.cat_solid_pipeline);
+        rpass.set_bind_group(0, &self.frame_bind_group, &[]);
+        rpass.set_bind_group(1, &self.bones_bind_group, &[]);
+        for part in &self.cat_parts {
+            if part.kind == CatPartKind::Cornea {
+                continue;
+            }
+            rpass.set_bind_group(2, &part.bind_group, &[]);
+            rpass.set_vertex_buffer(0, part.vertex_buf.slice(..));
+            rpass.set_index_buffer(part.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            rpass.draw_indexed(0..part.index_count, 0, 0..1);
+        }
+
+        rpass.set_pipeline(&self.cat_fur_pipeline);
+        rpass.set_bind_group(0, &self.frame_bind_group, &[]);
+        rpass.set_bind_group(1, &self.bones_bind_group, &[]);
+        for body in self
+            .cat_parts
+            .iter()
+            .filter(|p| p.kind == CatPartKind::Body)
+        {
+            rpass.set_vertex_buffer(0, body.vertex_buf.slice(..));
+            rpass.set_index_buffer(body.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            for sh in &self.fur_shells {
+                rpass.set_bind_group(2, &sh.bind_group, &[]);
+                rpass.draw_indexed(0..body.index_count, 0, 0..1);
+            }
+        }
+
+        rpass.set_pipeline(&self.cat_cornea_pipeline);
+        rpass.set_bind_group(0, &self.frame_bind_group, &[]);
+        rpass.set_bind_group(1, &self.bones_bind_group, &[]);
+        for part in &self.cat_parts {
+            if part.kind != CatPartKind::Cornea {
+                continue;
+            }
+            rpass.set_bind_group(2, &part.bind_group, &[]);
+            rpass.set_vertex_buffer(0, part.vertex_buf.slice(..));
+            rpass.set_index_buffer(part.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            rpass.draw_indexed(0..part.index_count, 0, 0..1);
+        }
+    }
+
+    fn encode_scene_passes(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        resolve_target: &wgpu::TextureView,
+        clear_rgba: [f64; 4],
+    ) {
+        self.encode_shadow_pass(encoder);
+        self.encode_main_pass(encoder, resolve_target, clear_rgba);
+    }
+
+    pub fn render_to_window(&mut self, world: &GameWorld) -> Result<(), String> {
+        if self.minimized || self.width == 0 || self.height == 0 {
+            return Ok(());
+        }
+        self.update_gpu_uniforms(world);
+        let Some(surf) = self.surface.as_ref() else {
+            return Err("renderer is headless; no window surface".to_owned());
+        };
+        let frame = match surf.get_current_texture() {
+            Ok(frame) => frame,
+            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                if let Some(cfg) = self.surface_config.as_ref() {
+                    surf.configure(&self.device, cfg);
+                }
+                return Ok(());
+            }
+            Err(wgpu::SurfaceError::Timeout) => return Ok(()),
+            Err(err) => return Err(format!("failed to acquire swapchain texture: {err}")),
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("window_encoder"),
+            });
+        let clear = world.lighting().clear_color;
+        self.encode_scene_passes(&mut encoder, &view, clear);
+        self.queue.submit(std::iter::once(encoder.finish()));
+        frame.present();
+        Ok(())
+    }
+
+    pub fn render_to_rgba(&mut self, world: &GameWorld) -> Result<LoadedImageRgba, String> {
+        self.update_gpu_uniforms(world);
+        let target_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("headless_resolve"),
+            size: wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.color_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let bytes_per_pixel = 4_u32;
+        let unpadded_bpr = self.width * bytes_per_pixel;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+        let readback_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("headless_readback"),
+            size: u64::from(padded_bpr) * u64::from(self.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("headless_encoder"),
+            });
+        let clear = world.lighting().clear_color;
+        self.encode_scene_passes(&mut encoder, &target_view, clear);
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback_buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bpr),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        let slice = readback_buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            drop(tx.send(res));
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        rx.recv()
+            .map_err(|err| format!("readback channel error: {err}"))?
+            .map_err(|err| format!("failed to map readback buffer: {err}"))?;
+
+        let mapped = slice.get_mapped_range();
+        let row_bytes = u32_to_usize_sat(unpadded_bpr);
+        let stride = u32_to_usize_sat(padded_bpr);
+        let h_usize = u32_to_usize_sat(self.height);
+        let mut rgba = Vec::with_capacity(row_bytes * h_usize);
+        for y in 0..h_usize {
+            let start = y * stride;
+            if let Some(row) = mapped.get(start..start + row_bytes) {
+                rgba.extend_from_slice(row);
+            }
+        }
+        drop(mapped);
+        readback_buf.unmap();
+
+        Ok(LoadedImageRgba {
+            width: self.width,
+            height: self.height,
+            rgba,
+        })
+    }
+}
+
+fn usize_to_u64(v: usize) -> u64 {
+    u64::try_from(v).unwrap_or(u64::MAX)
+}
+
+fn room_tex_key(kind: RoomTextureKind) -> u8 {
+    match kind {
+        RoomTextureKind::OakFloor => 0,
+        RoomTextureKind::WovenRug => 1,
+        RoomTextureKind::PlasterWall => 2,
+        RoomTextureKind::FabricSage => 3,
+        RoomTextureKind::SisalRope => 4,
+        RoomTextureKind::WhiteCeramic => 5,
+        RoomTextureKind::SkyGlow => 6,
+    }
+}
+
+fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn tex2d_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
+fn make_cat_mat_bg(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform_buf: &wgpu::Buffer,
+    albedo: &wgpu::TextureView,
+    normal: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("cat_mat_bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(albedo),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(normal),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
+fn upload_rgba_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    img: &LoadedImageRgba,
+    srgb: bool,
+) -> wgpu::TextureView {
+    let format = if srgb {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    } else {
+        wgpu::TextureFormat::Rgba8Unorm
+    };
+    let size = wgpu::Extent3d {
+        width: img.width.max(1),
+        height: img.height.max(1),
+        depth_or_array_layers: 1,
+    };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &img.rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(img.width.max(1) * 4),
+            rows_per_image: Some(img.height.max(1)),
+        },
+        size,
+    );
+    tex.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn create_screen_targets(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> (wgpu::TextureView, wgpu::TextureView) {
+    let size = wgpu::Extent3d {
+        width: width.max(1),
+        height: height.max(1),
+        depth_or_array_layers: 1,
+    };
+    let msaa = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("msaa_color"),
+        size,
+        mip_level_count: 1,
+        sample_count: MSAA_SAMPLES,
+        dimension: wgpu::TextureDimension::D2,
+        format: color_format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let depth = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("msaa_depth"),
+        size,
+        mip_level_count: 1,
+        sample_count: MSAA_SAMPLES,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    (
+        msaa.create_view(&wgpu::TextureViewDescriptor::default()),
+        depth.create_view(&wgpu::TextureViewDescriptor::default()),
+    )
+}
+
+fn shadow_depth_state() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Depth32Float,
+        depth_write_enabled: true,
+        depth_compare: wgpu::CompareFunction::Less,
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState {
+            constant: 2,
+            slope_scale: 2.0,
+            clamp: 0.0,
+        },
+    }
+}
+
+fn main_depth_state(write: bool) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Depth32Float,
+        depth_write_enabled: write,
+        depth_compare: wgpu::CompareFunction::LessEqual,
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    }
+}
+
+fn room_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x3,
+        2 => Float32x2,
+        3 => Float32x3,
+    ];
+    wgpu::VertexBufferLayout {
+        array_stride: usize_to_u64(std::mem::size_of::<RoomVertex>()),
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRS,
+    }
+}
+
+fn cat_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x3,
+        2 => Float32x2,
+        3 => Float32x3,
+        4 => Uint32x4,
+        5 => Float32x4,
+    ];
+    wgpu::VertexBufferLayout {
+        array_stride: usize_to_u64(std::mem::size_of::<crate::assets::CatVertex>()),
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRS,
+    }
+}
+
+struct InitTarget<'a> {
+    adapter: &'a wgpu::Adapter,
+    surface_bundle: Option<(wgpu::Surface<'static>, wgpu::SurfaceCapabilities)>,
+    color_format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+    rig: CatRigAsset,
+    tex_dir: &'a Path,
+    normal_path: &'a Path,
+}
+
+struct BindLayouts {
+    frame: wgpu::BindGroupLayout,
+    bones: wgpu::BindGroupLayout,
+    shadow_obj: wgpu::BindGroupLayout,
+    room_mat: wgpu::BindGroupLayout,
+    cat_mat: wgpu::BindGroupLayout,
+}
+
+struct SharedUniforms {
+    frame_uniform_buf: wgpu::Buffer,
+    frame_bind_group: wgpu::BindGroup,
+    bones_uniform_buf: wgpu::Buffer,
+    bones_bind_group: wgpu::BindGroup,
+    cat_shadow_uniform_buf: wgpu::Buffer,
+    cat_shadow_bind_group: wgpu::BindGroup,
+}
+
+struct RenderPipelines {
+    shadow_static: wgpu::RenderPipeline,
+    shadow_skinned: wgpu::RenderPipeline,
+    room: wgpu::RenderPipeline,
+    cat_solid: wgpu::RenderPipeline,
+    cat_cornea: wgpu::RenderPipeline,
+    cat_fur: wgpu::RenderPipeline,
+}
+
+struct UploadedTextures {
+    normal_view: wgpu::TextureView,
+    coat_views: Vec<wgpu::TextureView>,
+    iris_views: BTreeMap<String, wgpu::TextureView>,
+    room_tex_map: BTreeMap<u8, wgpu::TextureView>,
+}
+
+fn configure_surface(
+    device: &wgpu::Device,
+    surface_bundle: Option<(wgpu::Surface<'static>, wgpu::SurfaceCapabilities)>,
+    color_format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> (
+    Option<wgpu::Surface<'static>>,
+    Option<wgpu::SurfaceConfiguration>,
+) {
+    let Some((surf, caps)) = surface_bundle else {
+        return (None, None);
+    };
+    let alpha_mode = caps
+        .alpha_modes
+        .first()
+        .copied()
+        .unwrap_or(wgpu::CompositeAlphaMode::Auto);
+    let cfg = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format: color_format,
+        width,
+        height,
+        present_mode: wgpu::PresentMode::Fifo,
+        alpha_mode,
+        view_formats: Vec::new(),
+        desired_maximum_frame_latency: 2,
+    };
+    surf.configure(device, &cfg);
+    (Some(surf), Some(cfg))
+}
+
+fn create_shadow_and_samplers(
+    device: &wgpu::Device,
+) -> (wgpu::TextureView, wgpu::Sampler, wgpu::Sampler) {
+    let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shadow_map"),
+        size: wgpu::Extent3d {
+            width: SHADOW_SIZE,
+            height: SHADOW_SIZE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("shadow_cmp_sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        compare: Some(wgpu::CompareFunction::LessEqual),
+        ..Default::default()
+    });
+    let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("linear_wrap_sampler"),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    (shadow_view, shadow_sampler, linear_sampler)
+}
+
+fn create_bind_layouts(device: &wgpu::Device) -> BindLayouts {
+    let frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("frame_layout"),
+        entries: &[
+            uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+        ],
+    });
+    let bones = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("bones_layout"),
+        entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX)],
+    });
+    let shadow_obj = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("shadow_obj_layout"),
+        entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX)],
+    });
+    let room_mat = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("room_mat_layout"),
+        entries: &[
+            uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            tex2d_entry(1),
+            sampler_entry(2),
+        ],
+    });
+    let cat_mat = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("cat_mat_layout"),
+        entries: &[
+            uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            tex2d_entry(1),
+            tex2d_entry(2),
+            sampler_entry(3),
+        ],
+    });
+    BindLayouts {
+        frame,
+        bones,
+        shadow_obj,
+        room_mat,
+        cat_mat,
+    }
+}
+
+fn create_shared_uniforms(
+    device: &wgpu::Device,
+    layouts: &BindLayouts,
+    shadow_view: &wgpu::TextureView,
+    shadow_sampler: &wgpu::Sampler,
+) -> SharedUniforms {
+    let frame_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("frame_uniform"),
+        size: usize_to_u64(std::mem::size_of::<FrameUniform>()),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("frame_bg"),
+        layout: &layouts.frame,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_uniform_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(shadow_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(shadow_sampler),
+            },
+        ],
+    });
+
+    let init_bones = BoneUniform {
+        mats: [Mat4::IDENTITY.to_cols_array_2d(); MAX_BONES],
+    };
+    let bones_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("bones_uniform"),
+        contents: bytemuck::bytes_of(&init_bones),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
+    let bones_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("bones_bg"),
+        layout: &layouts.bones,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: bones_uniform_buf.as_entire_binding(),
+        }],
+    });
+
+    let cat_shadow_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("cat_shadow_uniform"),
+        size: usize_to_u64(std::mem::size_of::<ShadowUniform>()),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let cat_shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("cat_shadow_bg"),
+        layout: &layouts.shadow_obj,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: cat_shadow_uniform_buf.as_entire_binding(),
+        }],
+    });
+
+    SharedUniforms {
+        frame_uniform_buf,
+        frame_bind_group,
+        bones_uniform_buf,
+        bones_bind_group,
+        cat_shadow_uniform_buf,
+        cat_shadow_bind_group,
+    }
+}
+
+fn create_render_pipelines(
+    device: &wgpu::Device,
+    layouts: &BindLayouts,
+    color_format: wgpu::TextureFormat,
+) -> RenderPipelines {
+    let (shadow_static, shadow_skinned, room) =
+        create_shadow_and_room_pipelines(device, layouts, color_format);
+    let (cat_solid, cat_cornea, cat_fur) = create_cat_pipelines(device, layouts, color_format);
+    RenderPipelines {
+        shadow_static,
+        shadow_skinned,
+        room,
+        cat_solid,
+        cat_cornea,
+        cat_fur,
+    }
+}
+
+fn create_shadow_and_room_pipelines(
+    device: &wgpu::Device,
+    layouts: &BindLayouts,
+    color_format: wgpu::TextureFormat,
+) -> (
+    wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
+) {
+    let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("shadow_wgsl"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/shadow.wgsl").into()),
+    });
+    let room_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("room_wgsl"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/room.wgsl").into()),
+    });
+    let shadow_static_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("shadow_static_pl"),
+        bind_group_layouts: &[&layouts.shadow_obj],
+        push_constant_ranges: &[],
+    });
+    let shadow_skinned_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("shadow_skinned_pl"),
+        bind_group_layouts: &[&layouts.shadow_obj, &layouts.bones],
+        push_constant_ranges: &[],
+    });
+    let room_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("room_pl"),
+        bind_group_layouts: &[&layouts.frame, &layouts.room_mat],
+        push_constant_ranges: &[],
+    });
+
+    let shadow_static = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("shadow_static_pipe"),
+        layout: Some(&shadow_static_layout),
+        vertex: wgpu::VertexState {
+            module: &shadow_shader,
+            entry_point: Some("vs_static"),
+            buffers: &[room_vertex_layout()],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: None,
+        primitive: wgpu::PrimitiveState {
+            cull_mode: Some(wgpu::Face::Front),
+            ..Default::default()
+        },
+        depth_stencil: Some(shadow_depth_state()),
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    });
+    let shadow_skinned = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("shadow_skinned_pipe"),
+        layout: Some(&shadow_skinned_layout),
+        vertex: wgpu::VertexState {
+            module: &shadow_shader,
+            entry_point: Some("vs_skinned"),
+            buffers: &[cat_vertex_layout()],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: None,
+        primitive: wgpu::PrimitiveState {
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(shadow_depth_state()),
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    });
+    let room = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("room_pipe"),
+        layout: Some(&room_pl),
+        vertex: wgpu::VertexState {
+            module: &room_shader,
+            entry_point: Some("vs_room"),
+            buffers: &[room_vertex_layout()],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &room_shader,
+            entry_point: Some("fs_room"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(main_depth_state(true)),
+        multisample: wgpu::MultisampleState {
+            count: MSAA_SAMPLES,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview: None,
+        cache: None,
+    });
+    (shadow_static, shadow_skinned, room)
+}
+
+struct CatPipelineSpec<'a> {
+    label: &'a str,
+    frag_entry: &'a str,
+    blend: wgpu::BlendState,
+    cull_mode: Option<wgpu::Face>,
+    depth_write: bool,
+    alpha_to_coverage: bool,
+}
+
+fn build_cat_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    color_format: wgpu::TextureFormat,
+    spec: &CatPipelineSpec<'_>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(spec.label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_cat"),
+            buffers: &[cat_vertex_layout()],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(spec.frag_entry),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: Some(spec.blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            cull_mode: spec.cull_mode,
+            ..Default::default()
+        },
+        depth_stencil: Some(main_depth_state(spec.depth_write)),
+        multisample: wgpu::MultisampleState {
+            count: MSAA_SAMPLES,
+            mask: !0,
+            alpha_to_coverage_enabled: spec.alpha_to_coverage,
+        },
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn create_cat_pipelines(
+    device: &wgpu::Device,
+    layouts: &BindLayouts,
+    color_format: wgpu::TextureFormat,
+) -> (
+    wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
+) {
+    let cat_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("cat_wgsl"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/cat.wgsl").into()),
+    });
+    let cat_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("cat_pl"),
+        bind_group_layouts: &[&layouts.frame, &layouts.bones, &layouts.cat_mat],
+        push_constant_ranges: &[],
+    });
+
+    let cat_solid = build_cat_pipeline(
+        device,
+        &cat_pl,
+        &cat_shader,
+        color_format,
+        &CatPipelineSpec {
+            label: "cat_solid_pipe",
+            frag_entry: "fs_cat_solid",
+            blend: wgpu::BlendState::REPLACE,
+            cull_mode: None,
+            depth_write: true,
+            alpha_to_coverage: false,
+        },
+    );
+    let cat_cornea = build_cat_pipeline(
+        device,
+        &cat_pl,
+        &cat_shader,
+        color_format,
+        &CatPipelineSpec {
+            label: "cat_cornea_pipe",
+            frag_entry: "fs_cat_solid",
+            blend: wgpu::BlendState::ALPHA_BLENDING,
+            cull_mode: Some(wgpu::Face::Back),
+            depth_write: false,
+            alpha_to_coverage: false,
+        },
+    );
+    let cat_fur = build_cat_pipeline(
+        device,
+        &cat_pl,
+        &cat_shader,
+        color_format,
+        &CatPipelineSpec {
+            label: "cat_fur_pipe",
+            frag_entry: "fs_cat_fur",
+            blend: wgpu::BlendState::ALPHA_BLENDING,
+            cull_mode: None,
+            depth_write: true,
+            alpha_to_coverage: true,
+        },
+    );
+    (cat_solid, cat_cornea, cat_fur)
+}
+
+fn request_best_adapter(
+    instance: &wgpu::Instance,
+    compatible_surface: Option<&wgpu::Surface<'_>>,
+) -> Option<wgpu::Adapter> {
+    let hw = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface,
+        force_fallback_adapter: false,
+    }));
+    if hw.is_some() {
+        return hw;
+    }
+    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        compatible_surface,
+        force_fallback_adapter: true,
+    }))
+}
+
+fn upload_all_textures(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    tex_dir: &Path,
+    normal_path: &Path,
+) -> Result<UploadedTextures, String> {
+    let normal_img = load_rgba_image(normal_path)?;
+    let normal_view = upload_rgba_texture(device, queue, "cat_normal", &normal_img, false);
+
+    let mut coat_views = Vec::with_capacity(BREED_SPECS.len());
+    for spec in &BREED_SPECS {
+        let img = load_rgba_image(&tex_dir.join(spec.coat_file))?;
+        coat_views.push(upload_rgba_texture(device, queue, spec.id, &img, true));
+    }
+
+    let mut iris_views = BTreeMap::new();
+    for fname in [
+        "iris_blue.png",
+        "iris_copper.png",
+        "iris_amber.png",
+        "iris_violet.png",
+        "iris_bluegrey.png",
+    ] {
+        let img = load_rgba_image(&tex_dir.join(fname))?;
+        iris_views.insert(
+            fname.to_owned(),
+            upload_rgba_texture(device, queue, fname, &img, true),
+        );
+    }
+
+    let mut room_tex_map = BTreeMap::new();
+    for (id, kind) in [
+        (0_u8, RoomTextureKind::OakFloor),
+        (1, RoomTextureKind::WovenRug),
+        (2, RoomTextureKind::PlasterWall),
+        (3, RoomTextureKind::FabricSage),
+        (4, RoomTextureKind::SisalRope),
+        (5, RoomTextureKind::WhiteCeramic),
+        (6, RoomTextureKind::SkyGlow),
+    ] {
+        let img = generate_room_texture(kind);
+        room_tex_map.insert(
+            id,
+            upload_rgba_texture(device, queue, "room_tex", &img, true),
+        );
+    }
+
+    Ok(UploadedTextures {
+        normal_view,
+        coat_views,
+        iris_views,
+        room_tex_map,
+    })
+}
+
+fn upload_room_parts(
+    device: &wgpu::Device,
+    layouts: &BindLayouts,
+    room_tex_map: &BTreeMap<u8, wgpu::TextureView>,
+    linear_sampler: &wgpu::Sampler,
+) -> Result<Vec<GpuRoomPart>, String> {
+    let mut room_parts = Vec::new();
+    for part in build_living_room_scene() {
+        let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(part.name),
+            contents: bytemuck::cast_slice(&part.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(part.name),
+            contents: bytemuck::cast_slice(&part.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(part.name),
+            size: usize_to_u64(std::mem::size_of::<RoomModelUniform>()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(part.name),
+            size: usize_to_u64(std::mem::size_of::<ShadowUniform>()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("room_shadow_bg"),
+            layout: &layouts.shadow_obj,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: shadow_uniform_buf.as_entire_binding(),
+            }],
+        });
+        let tex_key = room_tex_key(part.texture);
+        let tv = room_tex_map
+            .get(&tex_key)
+            .ok_or_else(|| "missing procedural room texture".to_owned())?;
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(part.name),
+            layout: &layouts.room_mat,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(tv),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(linear_sampler),
+                },
+            ],
+        });
+        room_parts.push(GpuRoomPart {
+            name: part.name,
+            vertex_buf,
+            index_buf,
+            index_count: usize_to_u32_sat(part.indices.len()),
+            uniform_buf,
+            bind_group,
+            shadow_uniform_buf,
+            shadow_bind_group,
+            tint: part.tint,
+            roughness: part.roughness,
+            uv_scale: part.uv_scale,
+            emissive: part.emissive,
+            base_model: part.model,
+            casts_shadow: part.casts_shadow,
+        });
+    }
+    Ok(room_parts)
+}
+
+fn upload_cat_and_fur(
+    device: &wgpu::Device,
+    rig: &CatRigAsset,
+    cat_mat_layout: &wgpu::BindGroupLayout,
+    textures: &UploadedTextures,
+    linear_sampler: &wgpu::Sampler,
+) -> Result<(Vec<GpuCatPart>, Vec<FurShellDraw>), String> {
+    let default_coat = textures
+        .coat_views
+        .first()
+        .ok_or_else(|| "missing default breed coat texture".to_owned())?;
+    let default_iris = textures
+        .iris_views
+        .get("iris_blue.png")
+        .ok_or_else(|| "missing default iris texture".to_owned())?;
+
+    let mut cat_parts = Vec::new();
+    for sub in &rig.submeshes {
+        let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(&sub.name),
+            contents: bytemuck::cast_slice(&sub.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(&sub.name),
+            contents: bytemuck::cast_slice(&sub.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(&sub.name),
+            size: usize_to_u64(std::mem::size_of::<CatModelUniform>()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let tex_v = match sub.kind {
+            CatPartKind::IrisLeft | CatPartKind::IrisRight => default_iris,
+            _ => default_coat,
+        };
+        let bind_group = make_cat_mat_bg(
+            device,
+            cat_mat_layout,
+            &uniform_buf,
+            tex_v,
+            &textures.normal_view,
+            linear_sampler,
+        );
+        cat_parts.push(GpuCatPart {
+            kind: sub.kind,
+            vertex_buf,
+            index_buf,
+            index_count: usize_to_u32_sat(sub.indices.len()),
+            uniform_buf,
+            bind_group,
+        });
+    }
+
+    let mut fur_shells = Vec::with_capacity(FUR_SHELL_COUNT);
+    let shell_denom = u16_count_to_f32(FUR_SHELL_COUNT);
+    for i in 1..=FUR_SHELL_COUNT {
+        let shell_h = u16_count_to_f32(i) / shell_denom;
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fur_shell_uniform"),
+            size: usize_to_u64(std::mem::size_of::<CatModelUniform>()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = make_cat_mat_bg(
+            device,
+            cat_mat_layout,
+            &uniform_buf,
+            default_coat,
+            &textures.normal_view,
+            linear_sampler,
+        );
+        fur_shells.push(FurShellDraw {
+            uniform_buf,
+            bind_group,
+            shell_h,
+        });
+    }
+
+    Ok((cat_parts, fur_shells))
+}
