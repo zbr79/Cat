@@ -9,6 +9,7 @@ use winit::window::Window;
 
 use crate::assets::{
     BREED_SPECS, CatPartKind, CatRigAsset, LoadedImageRgba, MAX_BONES, load_rgba_image,
+    load_texture_in_dir,
 };
 use crate::game::GameWorld;
 use crate::num::{u16_count_to_f32, u32_dim_to_f32, u32_to_usize_sat, usize_to_u32_sat};
@@ -1483,7 +1484,7 @@ fn upload_all_textures(
 
     let mut coat_views = Vec::with_capacity(BREED_SPECS.len());
     for spec in &BREED_SPECS {
-        let img = load_rgba_image(&tex_dir.join(spec.coat_file))?;
+        let img = load_texture_in_dir(tex_dir, spec.coat_file)?;
         coat_views.push(upload_rgba_texture(device, queue, spec.id, &img, true));
     }
 
@@ -1495,7 +1496,7 @@ fn upload_all_textures(
         "iris_violet.png",
         "iris_bluegrey.png",
     ] {
-        let img = load_rgba_image(&tex_dir.join(fname))?;
+        let img = load_texture_in_dir(tex_dir, fname)?;
         iris_views.insert(
             fname.to_owned(),
             upload_rgba_texture(device, queue, fname, &img, true),

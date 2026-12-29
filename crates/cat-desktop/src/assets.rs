@@ -200,6 +200,22 @@ pub fn load_rgba_image(path: &Path) -> Result<LoadedImageRgba, String> {
     })
 }
 
+pub fn load_texture_in_dir(tex_dir: &Path, filename: &str) -> Result<LoadedImageRgba, String> {
+    let primary = tex_dir.join(filename);
+    if primary.is_file() {
+        return load_rgba_image(&primary);
+    }
+    let alt = primary.with_extension("jpg");
+    if alt != primary && alt.is_file() {
+        return load_rgba_image(&alt);
+    }
+    Err(format!(
+        "missing texture; tried {} and {}",
+        primary.display(),
+        alt.display()
+    ))
+}
+
 pub fn resolve_glb_path(asset_dir: &Path) -> Result<PathBuf, String> {
     let candidates = [
         asset_dir.join("dollface_cat_32k_desktop.glb"),
