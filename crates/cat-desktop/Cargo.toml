@@ -1,0 +1,18 @@
+[package]
+name = "cat-desktop"
+version.workspace = true
+edition.workspace = true
+description = "Native full-3D Rust desktop cat companion game powered by wgpu and cat-core"
+
+[lints]
+workspace = true
+
+[dependencies]
+cat-core = { path = "../cat-core" }
+bytemuck = { version = "1.21", features = ["derive"] }
+glam = "0.29"
+gltf = { version = "1.4", features = ["utils", "extras"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pollster = "0.4"
+wgpu = "24.0"
+winit = "0.30"
