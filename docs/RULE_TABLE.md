@@ -17,3 +17,4 @@ Every repeated mistake escalates `architecture -> types -> lint -> test -> prose
 | Rust native compiler bar (`unsafe_code=forbid`, deny panics/unwraps/raw casts/unordered maps) | `templates/rust/Cargo.workspace.lints.toml` + `clippy.toml` | Local + CI `cargo clippy` | Compiler | Template |
 | Java + Rust bridge quarantine & strict Java bar | `templates/java-rust/{ffi_guard.rs,java_quality.gradle.kts}` | Local + CI Gradle/Cargo | Compiler + JNI | Template |
 | 5-exception No-Comments law | `.agents/skills/no-comments/SKILL.md` (fresh reviewer) | Pre-merge review | Review pass | Active |
+| Full-3D Rust desktop only (forbid new 2D canvas / sprite-cutout game code) | `scripts/repo_gate.py` (`NO_2D_GAME_RE`) + `docs/DECISIONS.md` | Pre-commit, CI | Yes | Active |

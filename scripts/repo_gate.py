@@ -54,6 +54,8 @@ WIN32_DESKTOP_BAN_RE = re.compile(
     + r")\b"
 )
 
+NO_2D_GAME_RE = re.compile(r"""getContext\(\s*['"]2d['"]|\bgame_sprites\b""")
+
 LF_REQUIRED_RE = re.compile(r"(^\.githooks/|\.sh$)")
 INVALID_WIN_CHAR_RE = re.compile(r"[\x00-\x1f<>:\"|?*\ue000-\uf8ff]")
 
@@ -201,6 +203,12 @@ def check_repo(repo: Path, mode: str, policy_override: Path | None = None) -> li
                 errors.append(f"{norm}:{lineno}: [PRIVACY] hardcoded user home path detected (<REDACTED>)")
             if WIN32_DESKTOP_BAN_RE.search(line):
                 errors.append(f"{norm}:{lineno}: [SAFETY] Win32 desktop-lock/capture API forbidden")
+            if (
+                norm != "scripts/repo_gate.py"
+                and (mode == "staged" or norm.startswith("crates/cat-desktop/"))
+                and NO_2D_GAME_RE.search(line)
+            ):
+                errors.append(f"{norm}:{lineno}: [3D-ONLY] 2D canvas/sprite game fallback forbidden by DECISIONS.md")
 
     return errors
 
@@ -275,12 +283,15 @@ def run_selftest() -> int:
         (tmp / "AGENTS.md").write_text("x" * 100 + "\n", encoding="utf-8")
         bad_api = "Create" + "DesktopW"
         (tmp / "src" / "win.py").write_text(f"fn = {bad_api}\n", encoding="utf-8")
-        run_git(tmp, ["add", ".githooks/pre-commit", "AGENTS.md", "src/win.py"])
+        bad_2d = 'ctx = c.get' + 'Context("2d")'
+        (tmp / "src" / "bad2d.js").write_text(f"{bad_2d}\n", encoding="utf-8")
+        run_git(tmp, ["add", ".githooks/pre-commit", "AGENTS.md", "src/win.py", "src/bad2d.js"])
         errs = check_repo(tmp, "staged")
         assert any("CRLF" in e for e in errs), f"CRLF guard failed: {errs}"
         assert any("protected" in e for e in errs), f"protected guard failed: {errs}"
         assert any("exceeds cap" in e for e in errs), f"doc cap failed: {errs}"
         assert any("[SAFETY]" in e for e in errs), f"Win32 desktop guard failed: {errs}"
+        assert any("[3D-ONLY]" in e for e in errs), f"3D-only guard failed: {errs}"
 
     print("repo_gate.py --selftest: ALL PASS")
     return 0
