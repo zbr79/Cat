@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+python3 scripts/repo_gate.py --staged
+python3 scripts/ticket_check.py --staged
+python3 scripts/gate_check.py --staged

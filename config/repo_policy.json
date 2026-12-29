@@ -1,0 +1,61 @@
+{
+  "trunk_branch": "main",
+  "allowed_root_entries": [
+    ".agents",
+    ".claude",
+    ".gitattributes",
+    ".githooks",
+    ".github",
+    ".gitignore",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "HANDOFF.md",
+    "LICENSE",
+    "README.md",
+    "build.gradle",
+    "build.gradle.kts",
+    "clippy.toml",
+    "config",
+    "crates",
+    "deny.toml",
+    "docs",
+    "gradle",
+    "gradlew",
+    "gradlew.bat",
+    "java",
+    "pom.xml",
+    "scripts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "src",
+    "templates",
+    "tests"
+  ],
+  "doc_max_bytes": {
+    "AGENTS.md": 4096,
+    "CLAUDE.md": 512,
+    "HANDOFF.md": 3584,
+    "docs/DECISIONS.md": 25600,
+    "docs/CODING_STANDARDS.md": 8192,
+    "docs/TICKETS.md": 8192
+  },
+  "forbid_root_files": [
+    "GEMINI.md",
+    "AGENTS.override.md"
+  ],
+  "protected_paths": [
+    ".githooks/",
+    ".github/workflows/",
+    "clippy.toml",
+    "config/repo_policy.json",
+    "deny.toml",
+    "scripts/gate_check.py",
+    "scripts/repo_gate.py",
+    "scripts/ticket_check.py",
+    "scripts/tool_guard.py"
+  ],
+  "tickets_dir": "docs/tickets",
+  "max_binary_bytes": 524288
+}

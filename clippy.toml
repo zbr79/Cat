@@ -1,0 +1,16 @@
+# Copy to repo root as clippy.toml for deterministic, thread-safe Rust (especially inside a JVM process).
+
+allow-unwrap-in-tests = false
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "Use BTreeMap or IndexMap for deterministic iteration order." },
+  { path = "std::collections::HashSet", reason = "Use BTreeSet or IndexSet for deterministic iteration order." },
+  { path = "std::collections::hash_map::RandomState", reason = "Non-deterministic hash seed." },
+]
+
+disallowed-methods = [
+  { path = "std::env::set_var", reason = "Unsound in multithreaded and JVM-hosted processes." },
+  { path = "std::env::remove_var", reason = "Unsound in multithreaded and JVM-hosted processes." },
+]

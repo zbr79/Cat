@@ -1,0 +1,12 @@
+target/
+build/
+dist/
+pkg/
+*.wasm
+*.exe
+*.pck
+*.png
+.godot/
+node_modules/
+__pycache__/
+*.pyc
