@@ -10,6 +10,7 @@ pub struct SkeletonPlayer {
     prev_time: f32,
     blend_alpha: f32,
     blend_duration: f32,
+    speed_scale: f32,
 }
 
 impl SkeletonPlayer {
@@ -22,7 +23,16 @@ impl SkeletonPlayer {
             prev_time: 0.0,
             blend_alpha: 1.0,
             blend_duration: 0.30,
+            speed_scale: 1.0,
         }
+    }
+
+    pub fn set_speed_scale(&mut self, scale: f32) {
+        self.speed_scale = if scale.is_finite() {
+            scale.clamp(0.25, 2.5)
+        } else {
+            1.0
+        };
     }
 
     pub fn transition_to(&mut self, clip_name: &str, fade_secs: f32) {
@@ -38,7 +48,10 @@ impl SkeletonPlayer {
     }
 
     pub fn advance(&mut self, dt_secs: f32) {
-        self.time = (self.time + dt_secs).rem_euclid(3600.0);
+        if !dt_secs.is_finite() || dt_secs <= 0.0 {
+            return;
+        }
+        self.time = (self.time + dt_secs * self.speed_scale).rem_euclid(3600.0);
         self.prev_time = (self.prev_time + dt_secs).rem_euclid(3600.0);
         if self.blend_alpha < 1.0 {
             self.blend_alpha = (self.blend_alpha + dt_secs / self.blend_duration).min(1.0);
