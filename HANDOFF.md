@@ -2,13 +2,15 @@
 
 Rewrite this file in place (keep under 3.5 KB). Delete resolved items immediately.
 
-- **Branch / Tip:** `main` (merged `T001` as `c8261dc`; strictly local, unpushed)
-- **Active Goal:** Playable Rust-WASM digital cat companion v0.1 (`T001`) complete and verified locally; full-life architecture and asset-pipeline research complete (`docs/research/01`–`19` + `README.md`).
-- **Completed Work (`T001`):**
-  - Pure-Rust `cat-core` (`#![forbid(unsafe_code)]`): deterministic physiology, hydration ODE, 24h sunbeam/circadian room, Utility AI, 6-stage petting/overstimulation cascade, 8 breed archetypes, biomechanics, offline catch-up with Zero-Guilt floor, `"CAT0"` CRC32 saves, and 30-day soak tests (60 tests pass).
-  - Panic-safe `cat-wasm`: 23 `ffi_guard!`-wrapped `extern "C"` exports, `Mutex<WasmState>`, 8 host unit tests, 160 KB release `.wasm` (`wasm32-unknown-unknown`, 0 clippy warnings).
-  - Zero-CDN offline interactive web UI (`crates/cat-wasm/web/` + `bundle_artifact.py`, 461 KB standalone `.html`): cozy sunlit/night-lamp room, articulated cat, feeding/water/bowl toggles, petting/Web Audio purring, slow-blink, feather toy, brushing, breed switcher, ethology inspector, compact mode, and `.cat` export/import.
-  - Local verification: `cargo fmt --check`, strict workspace + `wasm32` clippy, `cargo test --workspace` (68 passed, 0 failed), fresh non-author `code-reviewer` PASS (0 comments in `web/` and `tests/`), Playwright Chromium 7/7 functional & visual checks PASS (0 console/page errors), and all repo/ticket/anti-evasion gates PASS.
-  - Research library: all 19 verified local dossiers (`docs/research/01`–`19`) indexed in `docs/research/README.md` covering realistic 3D cat creation, ethology, AI, engine/Windows packaging, 54 breeds, real-price food/apparel/economy, 4-room house, 28 owner interactions, Blender 5.2 + Godot 4.8 + Rust pipeline, multi-cat households, and adoption progression.
-- **Open Decisions:** None (strictly local repo; do not push to `origin` without explicit user approval; `T001` awaits user acceptance verdict).
-- **Next Concrete Step:** Begin Phase 1 realistic 3D cat mesh production in Blender 5.2 LTS and generate the 4K Vision-Model QC turnaround/silhouette sheet (per `docs/research/01`, `08`, `14`, and `16`) before Godot 4.8 + Rust GDExtension integration.
+- **Branch / Tip:** `main` (merged `T003` as `44bb4ce`; strictly local, unpushed)
+- **Active Goal:** Native full-3D desktop Rust cat companion game (`crates/cat-desktop` + `crates/cat-core`) live and verified locally (`T003` Ready to verify).
+- **Standing Gates (`docs/DECISIONS.md` & `scripts/repo_gate.py`):**
+  - Full-3D native desktop Rust game ONLY — zero 2D sprite games, zero 2D drawn-canvas stand-ins, zero photo-gallery apps (enforced mechanically by `NO_2D_GAME_RE`).
+  - Zero Python shipped in game executables; strictly local repo until user approves push to `origin`.
+- **Completed Work (`T003`):**
+  - Built pure-Rust `crates/cat-desktop` (`#![forbid(unsafe_code)]`, 7.8 MB release binary, zero lint suppressions, zero `as` casts): `wgpu 24` + `winit 0.30` + `gltf 1.4` + `glam 0.29` + `image 0.25`.
+  - Real-time 3D GPU renderer: 36-bone skeletal animation & crossfade, 16-shell volumetric fur (`4x MSAA` + alpha-to-coverage), `1024x1024` PCF shadow map, glass eye corneas with dual catchlights, procedural PBR 3D living room (oak floor, woven rug, walls, window sky, sage armchair, 3-tier cat tree, food/water bowls, floor lamp), and live 9-breed texture hot-swap.
+  - Full `cat-core` integration: 3D room navigation, feeding bowl fill, water refresh, forward-ray click-to-pet (separated from camera drag), pose cycling, Morning/Golden Sunset/Cozy Night solar lighting, lamp toggle, orbital camera + 3 presets, swapchain recovery, and explicit missing-asset errors.
+  - Local verification: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (73 passed, 0 failed), fresh non-author code review (all 5 blocking findings + comment cleanup resolved), live 1920x1080 4-panel native Vulkan Lavapipe proof visually verified, and all repo/ticket/anti-evasion gates PASS.
+- **Open Decisions:** None (`T003` awaits user acceptance verdict; do not push to `origin` without approval).
+- **Next Concrete Step:** Await user choice for next milestone: Windows `.exe` cross-build + packaged asset zip, 3D Kitchen + Backyard rooms, 3D interactive toys & shop HUD, or the 5 realistic dog companion models.
