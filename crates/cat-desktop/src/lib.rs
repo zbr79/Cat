@@ -109,4 +109,14 @@ mod tests {
         assert!(resolve_normal_path(nonexistent, None).is_err());
         assert!(load_rgba_image(&nonexistent.join("01_ragdoll.png")).is_err());
     }
+
+    #[test]
+    fn serving_food_arrives_at_bowl_and_enters_eat_drink() {
+        let mut world = GameWorld::new(0);
+        world.serve_food();
+        for _ in 0..240 {
+            world.tick(1.0 / 30.0);
+        }
+        assert_eq!(world.skeleton.active_clip(), "Eat_Drink");
+    }
 }

@@ -64,6 +64,10 @@ pub struct LightingParams {
     pub clear_color: [f64; 4],
 }
 
+const NATURAL_WALK_SPEED: f32 = 0.1846;
+const BOWL_FOOD_WORLD: Vec3 = Vec3::new(0.56, 0.011, 0.34);
+const BOWL_WATER_WORLD: Vec3 = Vec3::new(-0.62, 0.011, 0.36);
+
 #[derive(Debug)]
 pub struct GameWorld {
     pub sim: CatSimulation,
@@ -73,6 +77,9 @@ pub struct GameWorld {
     pub cat_yaw: f32,
     pub target_pos: Vec3,
     pub walking_override: bool,
+    move_speed: f32,
+    pending_bowl_target: Option<Vec3>,
+    eat_drink_timer: f32,
     pub purr_timer: f32,
     petting_active: bool,
     manual_pose_timer: f32,
@@ -114,6 +121,9 @@ impl GameWorld {
             cat_yaw: 0.25,
             target_pos: Vec3::new(0.0, 0.011, 0.04),
             walking_override: false,
+            move_speed: 0.0,
+            pending_bowl_target: None,
+            eat_drink_timer: 0.0,
             purr_timer: 0.0,
             petting_active: false,
             manual_pose_timer: 0.0,
@@ -160,9 +170,11 @@ impl GameWorld {
     pub fn serve_food(&mut self) {
         self.stop_petting_pointer();
         self.manual_pose_timer = 0.0;
+        self.eat_drink_timer = 0.0;
         self.sim.serve_food(FoodKind::Wet);
         self.food_fill = 1.0;
-        self.target_pos = Vec3::new(0.38, 0.011, 0.28);
+        self.target_pos = Vec3::new(0.35, 0.011, 0.24);
+        self.pending_bowl_target = Some(BOWL_FOOD_WORLD);
         self.walking_override = true;
         self.skeleton.transition_to("Walk", 0.22);
     }
@@ -170,28 +182,38 @@ impl GameWorld {
     pub fn refresh_water(&mut self) {
         self.stop_petting_pointer();
         self.manual_pose_timer = 0.0;
+        self.eat_drink_timer = 0.0;
         self.sim.refresh_water();
         self.water_fill = 1.0;
-        self.target_pos = Vec3::new(-0.44, 0.011, 0.28);
+        self.target_pos = Vec3::new(-0.41, 0.011, 0.26);
+        self.pending_bowl_target = Some(BOWL_WATER_WORLD);
         self.walking_override = true;
         self.skeleton.transition_to("Walk", 0.22);
     }
 
     pub fn pet_cat(&mut self) {
         self.manual_pose_timer = 0.0;
+        self.eat_drink_timer = 0.0;
+        self.pending_bowl_target = None;
+        self.target_pos = self.cat_pos;
         self.sim.brush_stroke();
         self.sim.slow_blink();
         self.sim.set_pointer(0.5, 0.5, 0.25, true, PetZone::Cheek);
         self.petting_active = true;
         self.purr_timer = 3.2;
         self.walking_override = false;
+        self.skeleton.set_speed_scale(1.0);
         self.skeleton.transition_to("Happy_Purr", 0.20);
     }
 
     pub fn toggle_sit_or_nap(&mut self) {
         self.stop_petting_pointer();
         self.walking_override = false;
+        self.pending_bowl_target = None;
+        self.eat_drink_timer = 0.0;
+        self.target_pos = self.cat_pos;
         self.manual_pose_timer = 18.0;
+        self.skeleton.set_speed_scale(1.0);
         let next = match self.skeleton.active_clip() {
             "Sit_Loaf" => "Flop_Melt",
             "Flop_Melt" => "Idle_Breathe",
@@ -359,37 +381,103 @@ impl GameWorld {
             if self.purr_timer <= 0.0 {
                 self.stop_petting_pointer();
                 if self.skeleton.active_clip() == "Happy_Purr" {
+                    self.skeleton.set_speed_scale(1.0);
                     self.skeleton.transition_to("Idle_Breathe", 0.35);
                 }
+            }
+        }
+        if self.eat_drink_timer > 0.0 {
+            self.eat_drink_timer = (self.eat_drink_timer - dt).max(0.0);
+            if self.eat_drink_timer <= 0.0 && self.skeleton.active_clip() == "Eat_Drink" {
+                self.skeleton.set_speed_scale(1.0);
+                self.skeleton.transition_to("Idle_Breathe", 0.38);
             }
         }
         if self.manual_pose_timer > 0.0 {
             self.manual_pose_timer = (self.manual_pose_timer - dt).max(0.0);
         }
 
-        if !self.walking_override && self.purr_timer <= 0.0 && self.manual_pose_timer <= 0.0 {
+        if !self.walking_override {
+            self.pending_bowl_target = None;
+        }
+        if !self.walking_override
+            && self.eat_drink_timer <= 0.0
+            && self.purr_timer <= 0.0
+            && self.manual_pose_timer <= 0.0
+        {
             let desired = anchor_to_world_pos(snap_anchor);
             if desired.distance(self.target_pos) > 0.18 {
                 self.target_pos = desired;
             }
         }
 
+        self.update_locomotion(dt, snap_posture);
+        self.skeleton.advance(dt);
+
+        if self.cam_preset == CameraPreset::HeroThreeQuarter {
+            let goal = self.cat_pos + Vec3::new(0.0, 0.22, 0.0);
+            self.cam_target = self.cam_target.lerp(goal, (dt * 4.0).min(1.0));
+        }
+    }
+
+    fn update_locomotion(&mut self, dt: f32, snap_posture: PostureState) {
         let delta = Vec3::new(
             self.target_pos.x - self.cat_pos.x,
             0.0,
             self.target_pos.z - self.cat_pos.z,
         );
         let dist = delta.length();
-        if dist > 0.04 {
+        if dist > 0.045 {
             let desired_yaw = delta.x.atan2(delta.z);
-            let diff = wrap_angle(desired_yaw - self.cat_yaw);
-            self.cat_yaw = wrap_angle(self.cat_yaw + diff * (dt * 4.5).min(1.0));
-            let speed = 0.28;
-            let step = (speed * dt).min(dist);
-            self.cat_pos += delta.normalize_or_zero() * step;
+            let ang_err = wrap_angle(desired_yaw - self.cat_yaw);
+            let turn_step = ang_err.signum() * ang_err.abs().min(2.5 * dt);
+            self.cat_yaw = wrap_angle(self.cat_yaw + turn_step);
+
+            let align = ang_err.cos().max(0.0).powf(2.2);
+            let arrive_factor = (dist / 0.22).clamp(0.28, 1.0);
+            let desired_speed = NATURAL_WALK_SPEED * 1.05 * align * arrive_factor;
+            self.move_speed += (desired_speed - self.move_speed) * (dt * 6.0).min(1.0);
+
+            let step = (self.move_speed * dt).min(dist);
+            self.cat_pos.x += self.cat_yaw.sin() * step;
+            self.cat_pos.z += self.cat_yaw.cos() * step;
+
             self.skeleton.transition_to("Walk", 0.22);
+            let pivot_min = if ang_err.abs() > 0.35 { 0.68 } else { 0.42 };
+            let speed_scale = (self.move_speed / NATURAL_WALK_SPEED)
+                .max(pivot_min)
+                .clamp(0.42, 1.85);
+            self.skeleton.set_speed_scale(speed_scale);
+            return;
+        }
+
+        self.move_speed += (0.0 - self.move_speed) * (dt * 10.0).min(1.0);
+        if let Some(bowl_pos) = self.pending_bowl_target {
+            let b_delta = Vec3::new(
+                bowl_pos.x - self.cat_pos.x,
+                0.0,
+                bowl_pos.z - self.cat_pos.z,
+            );
+            let bowl_yaw = b_delta.x.atan2(b_delta.z);
+            let b_err = wrap_angle(bowl_yaw - self.cat_yaw);
+            if b_err.abs() > 0.08 {
+                self.cat_yaw =
+                    wrap_angle(self.cat_yaw + b_err.signum() * b_err.abs().min(3.0 * dt));
+                self.skeleton.transition_to("Walk", 0.22);
+                self.skeleton.set_speed_scale(0.60);
+            } else {
+                self.pending_bowl_target = None;
+                self.walking_override = false;
+                self.eat_drink_timer = 5.5;
+                self.skeleton.set_speed_scale(1.0);
+                self.skeleton.transition_to("Eat_Drink", 0.34);
+            }
+        } else if self.eat_drink_timer > 0.0 {
+            self.skeleton.set_speed_scale(1.0);
+            self.skeleton.transition_to("Eat_Drink", 0.30);
         } else if self.walking_override {
             self.walking_override = false;
+            self.skeleton.set_speed_scale(1.0);
             self.skeleton.transition_to("Idle_Breathe", 0.30);
         } else if self.purr_timer <= 0.0 && self.manual_pose_timer <= 0.0 {
             let desired_clip = match snap_posture {
@@ -399,16 +487,10 @@ impl GameWorld {
                 PostureState::Sit | PostureState::Loaf => "Sit_Loaf",
                 _ => "Idle_Breathe",
             };
+            self.skeleton.set_speed_scale(1.0);
             if self.skeleton.active_clip() != desired_clip {
                 self.skeleton.transition_to(desired_clip, 0.32);
             }
-        }
-
-        self.skeleton.advance(dt);
-
-        if self.cam_preset == CameraPreset::HeroThreeQuarter {
-            let goal = self.cat_pos + Vec3::new(0.0, 0.22, 0.0);
-            self.cam_target = self.cam_target.lerp(goal, (dt * 4.0).min(1.0));
         }
     }
 

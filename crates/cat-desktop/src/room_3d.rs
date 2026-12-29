@@ -659,11 +659,12 @@ pub fn generate_room_texture(kind: RoomTextureKind) -> LoadedImageRgba {
                     let dx = tex_u - 0.5;
                     let dy = tex_v - 0.5;
                     let rad = dx.hypot(dy);
-                    let ang = dy.atan2(dx);
-                    let rings = (rad * 88.0).sin() * 0.5 + 0.5;
-                    let braid = (ang * 42.0 + rad * 40.0).sin() * 0.5 + 0.5;
-                    let shade = 0.80 + rings * 0.11 + braid * 0.08;
-                    [0.88 * shade, 0.83 * shade, 0.76 * shade]
+                    let warp = ((tex_u * 140.0).sin() * 0.5 + 0.5) * 0.035;
+                    let weft = ((tex_v * 140.0).sin() * 0.5 + 0.5) * 0.035;
+                    let slub = ((tex_u * 37.0 + tex_v * 29.0).sin() * 0.5 + 0.5) * 0.025;
+                    let rim = if rad > 0.42 { -0.05 } else { 0.0 };
+                    let shade = 0.84 + warp + weft + slub + rim;
+                    [0.86 * shade, 0.80 * shade, 0.72 * shade]
                 }
                 RoomTextureKind::PlasterWall => {
                     let n = ((tex_u * 19.0).sin() * (tex_v * 23.0).cos() * 0.5 + 0.5) * 0.04;

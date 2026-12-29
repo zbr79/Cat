@@ -218,6 +218,7 @@ pub fn load_texture_in_dir(tex_dir: &Path, filename: &str) -> Result<LoadedImage
 
 pub fn resolve_glb_path(asset_dir: &Path) -> Result<PathBuf, String> {
     let candidates = [
+        asset_dir.join("cat_v2_desktop.glb"),
         asset_dir.join("dollface_cat_32k_desktop.glb"),
         asset_dir.join("dollface_cat_mobile.glb"),
         asset_dir.join("dollface_cat_11k.glb"),
