@@ -2,7 +2,7 @@
 
 Rewrite this file in place (keep under 3.5 KB). Delete resolved items immediately.
 
-- **Branch / Tip:** `feat/t001-playable-cat` (pending local merge to `main`; strictly local, unpushed)
+- **Branch / Tip:** `main` (merged `T001` as `c8261dc`; strictly local, unpushed)
 - **Active Goal:** Playable Rust-WASM digital cat companion v0.1 (`T001`) complete and verified locally; full-life architecture and asset-pipeline research complete (`docs/research/01`–`19` + `README.md`).
 - **Completed Work (`T001`):**
   - Pure-Rust `cat-core` (`#![forbid(unsafe_code)]`): deterministic physiology, hydration ODE, 24h sunbeam/circadian room, Utility AI, 6-stage petting/overstimulation cascade, 8 breed archetypes, biomechanics, offline catch-up with Zero-Guilt floor, `"CAT0"` CRC32 saves, and 30-day soak tests (60 tests pass).
