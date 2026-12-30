@@ -14,7 +14,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use cat_desktop::assets::{BREED_SPECS, load_cat_glb, resolve_glb_path, resolve_normal_path};
-use cat_desktop::game::{CameraPreset, DesktopPetZone, GameWorld, TimeOfDay};
+use cat_desktop::game::{CameraPreset, DesktopPetZone, DragPetInput, GameWorld, TimeOfDay};
 use cat_desktop::num::{f64_to_f32_clamped, u32_dim_to_f32};
 use cat_desktop::pose::sample_ground_y;
 use cat_desktop::renderer::CatRenderer3d;
@@ -210,6 +210,32 @@ impl DesktopApp {
         ))
     }
 
+    fn compute_pet_dir_dot(&self, prev_px: (f64, f64), cur_px: (f64, f64), aspect: f32) -> f32 {
+        let dx = f64_to_f32_clamped(cur_px.0 - prev_px.0, 200.0);
+        let dy = f64_to_f32_clamped(prev_px.1 - cur_px.1, 200.0);
+        let drag_len = dx.hypot(dy);
+        if drag_len < 1.5 {
+            return 1.0;
+        }
+        let drag_dir = glam::Vec2::new(dx / drag_len, dy / drag_len);
+        let vp = self.world.view_proj(aspect);
+        let head_w = self
+            .world
+            .cat_model_matrix()
+            .transform_point3(glam::Vec3::new(0.0, 0.28, 0.16));
+        let tail_w = self
+            .world
+            .cat_model_matrix()
+            .transform_point3(glam::Vec3::new(0.0, 0.22, -0.18));
+        let head_ndc = vp.project_point3(head_w);
+        let tail_ndc = vp.project_point3(tail_w);
+        let grain = glam::Vec2::new(tail_ndc.x - head_ndc.x, tail_ndc.y - head_ndc.y);
+        if grain.length_squared() < 1e-5 {
+            return 1.0;
+        }
+        drag_dir.dot(grain.normalize()).clamp(-1.0, 1.0)
+    }
+
     fn handle_left_mouse_button(&mut self, state: ElementState) {
         if state == ElementState::Pressed {
             self.press_pos = Some(self.cursor_pos);
@@ -219,7 +245,14 @@ impl DesktopApp {
                 if zone != DesktopPetZone::None {
                     self.pet_dragging = true;
                     self.orbit_dragging = false;
-                    self.world.pet_zone_drag(zone, nx, ny, aspect, 0.25);
+                    self.world.pet_zone_drag(DragPetInput {
+                        zone,
+                        ndc_x: nx,
+                        ndc_y: ny,
+                        aspect,
+                        speed: 0.25,
+                        dir_dot: 1.0,
+                    });
                     return;
                 }
             }
@@ -263,8 +296,15 @@ impl DesktopApp {
 
         if self.pet_dragging {
             if let Some((nx, ny, aspect)) = self.cursor_ndc_and_aspect() {
-                self.world
-                    .pet_zone_drag(DesktopPetZone::None, nx, ny, aspect, speed.max(0.15));
+                let dir_dot = self.compute_pet_dir_dot(prev, (pos_x, pos_y), aspect);
+                self.world.pet_zone_drag(DragPetInput {
+                    zone: DesktopPetZone::None,
+                    ndc_x: nx,
+                    ndc_y: ny,
+                    aspect,
+                    speed: speed.max(0.15),
+                    dir_dot,
+                });
             }
             self.last_cursor = Some((pos_x, pos_y));
         } else if self.orbit_dragging
@@ -345,6 +385,10 @@ impl ApplicationHandler for DesktopApp {
                 self.press_pos = None;
                 self.last_cursor = None;
                 self.world.stop_petting_pointer();
+                self.world.clear_cursor_hover();
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.world.clear_cursor_hover();
             }
             WindowEvent::Resized(new_size) => {
                 if let Some(ren) = self.renderer.as_mut() {

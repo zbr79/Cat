@@ -24,6 +24,7 @@ pub struct TailChainParams {
     pub elevation: f32,
     pub sway: f32,
     pub curl: f32,
+    pub tip_flick: f32,
     pub tuck: f32,
     pub floor_y: f32,
     pub cat_root_y: f32,
@@ -36,6 +37,7 @@ impl Default for TailChainParams {
             elevation: 0.45,
             sway: 0.0,
             curl: 0.25,
+            tip_flick: 0.0,
             tuck: 0.0,
             floor_y: 0.0,
             cat_root_y: 0.0,
@@ -47,6 +49,7 @@ impl Default for TailChainParams {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BreathJawParams {
     pub breath_phase: f32,
+    pub breath_expand: f32,
     pub breath_amp: f32,
     pub jaw_open: f32,
     pub skin_ripple: f32,
@@ -58,6 +61,7 @@ impl Default for BreathJawParams {
     fn default() -> Self {
         Self {
             breath_phase: 0.0,
+            breath_expand: 0.35,
             breath_amp: 1.0,
             jaw_open: 0.0,
             skin_ripple: 0.0,
@@ -89,8 +93,10 @@ pub struct PoseOverlay {
     pub tail_elevation: f32,
     pub tail_sway: f32,
     pub tail_curl: f32,
+    pub tail_tip_flick: f32,
     pub tail_tuck: f32,
     pub breath_phase: f32,
+    pub breath_expand: f32,
     pub breath_amp: f32,
     pub jaw_open: f32,
     pub skin_ripple: f32,
@@ -123,8 +129,10 @@ impl Default for PoseOverlay {
             tail_elevation: 0.50,
             tail_sway: 0.0,
             tail_curl: 0.25,
+            tail_tip_flick: 0.0,
             tail_tuck: 0.0,
             breath_phase: 0.0,
+            breath_expand: 0.35,
             breath_amp: 1.0,
             jaw_open: 0.0,
             skin_ripple: 0.0,
@@ -750,12 +758,14 @@ impl PoseGraphPlayer {
         let elev_weights: [f32; 7] = [0.42, 0.28, 0.16, 0.08, 0.04, 0.02, 0.0];
         let curl_weights: [f32; 7] = [0.0, 0.04, 0.10, 0.18, 0.24, 0.24, 0.20];
         let sway_weights: [f32; 7] = [0.16, 0.20, 0.24, 0.26, 0.28, 0.30, 0.32];
+        let flick_weights: [f32; 7] = [0.0, 0.0, 0.0, 0.06, 0.18, 0.34, 0.42];
         let names = [
             "Tail1", "Tail2", "Tail3", "Tail4", "Tail5", "Tail6", "Tail7",
         ];
 
         let elev_rad = (elev - 0.50) * 1.15 - tuck * 0.72;
         let curl_rad = curl * 0.95;
+        let flick_rad = params.tip_flick.clamp(-1.0, 1.0) * 0.72;
 
         for (seg, &name) in names.iter().enumerate() {
             let Some(idx) = rig.bone_node(name) else {
@@ -764,9 +774,10 @@ impl PoseGraphPlayer {
             let ew = elev_weights.get(seg).copied().unwrap_or(0.0);
             let cw = curl_weights.get(seg).copied().unwrap_or(0.0);
             let sw = sway_weights.get(seg).copied().unwrap_or(0.2);
+            let fw = flick_weights.get(seg).copied().unwrap_or(0.0);
             let seg_sway = self.tail_pos.get(seg).copied().unwrap_or(0.0);
             let pitch = -(elev_rad * ew + curl_rad * cw);
-            let yaw = seg_sway * sw;
+            let yaw = seg_sway * sw + flick_rad * fw;
             let delta = Quat::from_axis_angle(Vec3::Y, yaw) * Quat::from_axis_angle(Vec3::X, pitch);
             self.apply_world_axis_delta(rig, idx, delta);
         }
@@ -799,7 +810,11 @@ impl PoseGraphPlayer {
     }
 
     pub fn apply_breath_and_jaw(&mut self, rig: &CatRigAsset, params: BreathJawParams) {
-        let wave = (params.breath_phase * std::f32::consts::TAU).sin();
+        let wave = if params.breath_expand.is_finite() && params.breath_expand >= 0.0 {
+            (params.breath_expand.clamp(0.0, 1.0) - 0.35) * 1.54
+        } else {
+            (params.breath_phase * std::f32::consts::TAU).sin()
+        };
         let amp = params.breath_amp.clamp(0.0, 2.0);
         if let Some(idx) = rig.bone_node("Ribcage_Breath") {
             let expand = 1.0 + wave * 0.032 * amp;
@@ -906,6 +921,7 @@ impl PoseGraphPlayer {
                 elevation: overlay.tail_elevation,
                 sway: overlay.tail_sway,
                 curl: overlay.tail_curl,
+                tip_flick: overlay.tail_tip_flick,
                 tuck: overlay.tail_tuck,
                 floor_y: overlay.floor_y,
                 cat_root_y: overlay.cat_root_y,
@@ -916,6 +932,7 @@ impl PoseGraphPlayer {
             rig,
             BreathJawParams {
                 breath_phase: overlay.breath_phase,
+                breath_expand: overlay.breath_expand,
                 breath_amp: overlay.breath_amp,
                 jaw_open: overlay.jaw_open,
                 skin_ripple: overlay.skin_ripple,
@@ -1520,6 +1537,7 @@ mod tests {
                 elevation: 0.0,
                 sway: 0.6,
                 curl: 0.0,
+                tip_flick: 0.45,
                 tuck: 1.0,
                 floor_y: 0.011,
                 cat_root_y: 0.011,
@@ -1538,12 +1556,19 @@ mod tests {
             &rig,
             BreathJawParams {
                 breath_phase: 0.25,
+                breath_expand: 0.95,
                 breath_amp: 1.0,
                 jaw_open: 0.75,
                 skin_ripple: 0.5,
                 rem_twitch: 0.4,
                 ear_scale: 1.12,
             },
+        );
+        let rib_idx = rig.bone_node("Ribcage_Breath").unwrap_or(0);
+        let rib_scale_x = player.cur_s.get(rib_idx).map_or(1.0, |s| s.x);
+        assert!(
+            rib_scale_x > 1.01,
+            "breath_expand=0.95 must expand Ribcage_Breath (got {rib_scale_x})"
         );
         let jaw_idx = rig.bone_node("Jaw").unwrap_or(0);
         let jaw_rot = player.cur_r.get(jaw_idx).copied().unwrap_or(Quat::IDENTITY);

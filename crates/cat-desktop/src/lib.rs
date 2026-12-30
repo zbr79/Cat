@@ -276,4 +276,108 @@ mod tests {
         let zone = world.pick_pet_zone(0.0, 0.0, 16.0 / 9.0);
         assert_ne!(zone, DesktopPetZone::None);
     }
+
+    #[test]
+    fn phase2_wires_all_9_canonical_breeds_10_pet_zones_and_v4_snapshot_signals() {
+        use cat_core::types::{ActionClip, BreedArchetypeId, PetZone, PostureState};
+
+        use crate::game::{DragPetInput, breed_from_index, clip_for_posture_and_action};
+
+        let expected_breeds = [
+            BreedArchetypeId::Ragdoll,
+            BreedArchetypeId::BritishShorthair,
+            BreedArchetypeId::BritishLonghair,
+            BreedArchetypeId::OrangeMackerelTabby,
+            BreedArchetypeId::DollPersian,
+            BreedArchetypeId::GoldenChinchilla,
+            BreedArchetypeId::Tuxedo,
+            BreedArchetypeId::SilverChinchilla,
+            BreedArchetypeId::SealHimalayan,
+        ];
+        let mut world = GameWorld::new(0);
+        for (idx, expected) in expected_breeds.iter().enumerate() {
+            assert_eq!(breed_from_index(idx), *expected);
+            world.select_breed(idx);
+            assert_eq!(world.sim.snapshot().breed.id, *expected);
+        }
+
+        let zone_pairs = [
+            (DesktopPetZone::None, PetZone::None),
+            (DesktopPetZone::Chin, PetZone::Chin),
+            (DesktopPetZone::Cheek, PetZone::Cheek),
+            (DesktopPetZone::Forehead, PetZone::Forehead),
+            (DesktopPetZone::Back, PetZone::Back),
+            (DesktopPetZone::TailBase, PetZone::TailBase),
+            (DesktopPetZone::Belly, PetZone::Belly),
+            (DesktopPetZone::Paws, PetZone::Paws),
+            (DesktopPetZone::Ears, PetZone::Ears),
+            (DesktopPetZone::NeckChest, PetZone::NeckChest),
+            (DesktopPetZone::TailShaft, PetZone::TailShaft),
+        ];
+        for (desktop_z, core_z) in zone_pairs {
+            assert_eq!(desktop_z.to_core_zone(), core_z);
+        }
+
+        world.select_breed(4);
+        world.pet_zone_drag(DragPetInput {
+            zone: DesktopPetZone::NeckChest,
+            ndc_x: 0.0,
+            ndc_y: 0.0,
+            aspect: 16.0 / 9.0,
+            speed: 0.45,
+            dir_dot: 0.85,
+        });
+        world.tick(1.0 / 30.0);
+        let snap_cat = &world.sim.snapshot().cat;
+        assert!((world.visual.pupil_dilation - snap_cat.pupil_dilation).abs() < 1e-4);
+        assert!((world.visual.breath_expand - snap_cat.breath_expand).abs() < 1e-4);
+        assert!((world.visual.tail_hook - snap_cat.tail_hook).abs() < 1e-4);
+        assert!((world.visual.tail_tip_flick - snap_cat.tail_tip_flick).abs() < 1e-4);
+        assert!((world.visual.tail_tuck - snap_cat.tail_tuck).abs() < 1e-4);
+        assert!((world.visual.target_x - snap_cat.target_x).abs() < 1e-4);
+        assert!((world.visual.target_y - snap_cat.target_y).abs() < 1e-4);
+        assert!((world.visual.look_target_x - snap_cat.look_target_x).abs() < 1e-4);
+        assert!((world.visual.look_target_y - snap_cat.look_target_y).abs() < 1e-4);
+        assert!((world.visual.telegraph_s - snap_cat.telegraph_s).abs() < 1e-4);
+        assert!((world.visual.sulk_timer_s - snap_cat.sulk_timer_s).abs() < 1e-4);
+        assert_eq!(
+            world.visual.welcome_home_active,
+            snap_cat.welcome_home_active
+        );
+
+        let overlay = world.pose_overlay();
+        assert!((overlay.breath_expand - snap_cat.breath_expand).abs() < 1e-4);
+        assert!((overlay.tail_tip_flick - snap_cat.tail_tip_flick).abs() < 1e-4);
+        assert!((overlay.head_yaw - snap_cat.head_yaw).abs() < 1e-4);
+        assert!((overlay.head_pitch + snap_cat.head_pitch).abs() < 1e-4);
+
+        world.call_cat_to(Vec3::new(0.85, 0.0, 0.25));
+        world.tick(1.0 / 30.0);
+        assert!(world.visual.telegraph_s >= 0.0);
+
+        assert_eq!(
+            clip_for_posture_and_action(PostureState::Stand, ActionClip::GroomFace).0,
+            "Groom_Face"
+        );
+        assert_eq!(
+            clip_for_posture_and_action(PostureState::Stand, ActionClip::StretchWake).0,
+            "Wake_Stretch"
+        );
+        assert_eq!(
+            clip_for_posture_and_action(PostureState::Stand, ActionClip::CuriosityFreeze).0,
+            "Idle_Stand"
+        );
+        assert_eq!(
+            clip_for_posture_and_action(PostureState::Stand, ActionClip::OrientLook).0,
+            "Idle_Stand"
+        );
+        assert_eq!(
+            clip_for_posture_and_action(PostureState::Loaf, ActionClip::None).0,
+            "Loaf_Rest"
+        );
+        assert_eq!(
+            clip_for_posture_and_action(PostureState::CurledBall, ActionClip::None).0,
+            "Sleep_Curl"
+        );
+    }
 }
