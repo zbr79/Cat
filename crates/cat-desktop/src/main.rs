@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use cat_core::types::FoodKind;
 use image::{RgbaImage, imageops};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -12,9 +13,10 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use cat_desktop::assets::{load_cat_glb, resolve_glb_path, resolve_normal_path};
-use cat_desktop::game::{CameraPreset, GameWorld, TimeOfDay};
+use cat_desktop::assets::{BREED_SPECS, load_cat_glb, resolve_glb_path, resolve_normal_path};
+use cat_desktop::game::{CameraPreset, DesktopPetZone, GameWorld, TimeOfDay};
 use cat_desktop::num::{f64_to_f32_clamped, u32_dim_to_f32};
+use cat_desktop::pose::sample_ground_y;
 use cat_desktop::renderer::CatRenderer3d;
 
 struct CliArgs {
@@ -93,18 +95,22 @@ fn run_headless_proof(args: &CliArgs, out_path: &Path) -> Result<(), String> {
     let panel_h = 540_u32;
     let mut renderer = CatRenderer3d::new_headless(panel_w, panel_h, rig, &tex_dir, &normal_path)?;
 
-    let mut world = GameWorld::new(0);
-    world.select_breed(0);
+    let primary = args.breed_index.min(BREED_SPECS.len() - 1);
+    let walk_breed = (primary + 3) % BREED_SPECS.len();
+    let sunset_breed = (primary + 4) % BREED_SPECS.len();
+
+    let mut world = GameWorld::new(primary);
+    world.select_breed(primary);
     world.set_time_of_day(TimeOfDay::Morning);
     world.apply_camera_preset(CameraPreset::HeroThreeQuarter);
     world.tick(0.25);
-    let p1 = renderer.render_to_rgba(&world)?;
+    let p1 = renderer.render_to_rgba(&mut world)?;
 
     world.apply_camera_preset(CameraPreset::FaceCloseUp);
     world.tick(0.10);
-    let p2 = renderer.render_to_rgba(&world)?;
+    let p2 = renderer.render_to_rgba(&mut world)?;
 
-    world.select_breed(3);
+    world.select_breed(walk_breed);
     world.set_time_of_day(TimeOfDay::Morning);
     world.serve_food();
     for _ in 0..22 {
@@ -113,17 +119,17 @@ fn run_headless_proof(args: &CliArgs, out_path: &Path) -> Result<(), String> {
     world.apply_camera_preset(CameraPreset::HeroThreeQuarter);
     world.cam_yaw = 0.85;
     world.cam_distance = 1.15;
-    let p3 = renderer.render_to_rgba(&world)?;
+    let p3 = renderer.render_to_rgba(&mut world)?;
 
-    world.select_breed(4);
+    world.select_breed(sunset_breed);
     world.set_time_of_day(TimeOfDay::GoldenSunset);
     world.walking_override = false;
-    world.cat_pos = glam::Vec3::new(0.0, 0.011, 0.04);
+    world.cat_pos = glam::Vec3::new(0.0, sample_ground_y(0.0, 0.04), 0.04);
     world.cat_yaw = 0.28;
     world.skeleton.transition_to("Idle_Breathe", 0.02);
     world.tick(0.15);
     world.apply_camera_preset(CameraPreset::HeroThreeQuarter);
-    let p4 = renderer.render_to_rgba(&world)?;
+    let p4 = renderer.render_to_rgba(&mut world)?;
 
     let mut sheet = RgbaImage::new(panel_w * 2, panel_h * 2);
     let panels = [
@@ -142,9 +148,10 @@ fn run_headless_proof(args: &CliArgs, out_path: &Path) -> Result<(), String> {
         .save(out_path)
         .map_err(|err| format!("failed to save 3D proof PNG {}: {err}", out_path.display()))?;
     println!(
-        "Saved 4-panel native Rust wgpu 3D proof ({}x{}) to {}",
+        "Saved 4-panel native Rust wgpu 3D proof ({}x{}, primary breed {}) to {}",
         panel_w * 2,
         panel_h * 2,
+        primary,
         out_path.display()
     );
     Ok(())
@@ -156,8 +163,10 @@ struct DesktopApp {
     renderer: Option<CatRenderer3d>,
     world: GameWorld,
     last_frame: Instant,
+    last_cursor_time: Instant,
     last_title: String,
-    dragging: bool,
+    orbit_dragging: bool,
+    pet_dragging: bool,
     press_pos: Option<(f64, f64)>,
     last_cursor: Option<(f64, f64)>,
     cursor_pos: (f64, f64),
@@ -167,36 +176,109 @@ impl DesktopApp {
     fn new(args: CliArgs) -> Self {
         let world = GameWorld::new(args.breed_index);
         let last_title = world.window_title();
+        let now = Instant::now();
         Self {
             args,
             window: None,
             renderer: None,
             world,
-            last_frame: Instant::now(),
+            last_frame: now,
+            last_cursor_time: now,
             last_title,
-            dragging: false,
+            orbit_dragging: false,
+            pet_dragging: false,
             press_pos: None,
             last_cursor: None,
             cursor_pos: (0.0, 0.0),
         }
     }
 
-    fn try_pet_at_cursor(&mut self) {
-        let (Some(win), Some(ren)) = (self.window.as_ref(), self.renderer.as_ref()) else {
-            return;
-        };
+    fn cursor_ndc_and_aspect(&self) -> Option<(f32, f32, f32)> {
+        let (win, ren) = (self.window.as_ref()?, self.renderer.as_ref()?);
         let sz = win.inner_size();
         if sz.width == 0 || sz.height == 0 {
-            return;
+            return None;
         }
         let wf = f64::from(u32_dim_to_f32(sz.width));
         let hf = f64::from(u32_dim_to_f32(sz.height));
         let ndc_x = ((self.cursor_pos.0 / wf) * 2.0 - 1.0).clamp(-1.0, 1.0);
         let ndc_y = (1.0 - (self.cursor_pos.1 / hf) * 2.0).clamp(-1.0, 1.0);
-        let nx = f64_to_f32_clamped(ndc_x, 1.0);
-        let ny = f64_to_f32_clamped(ndc_y, 1.0);
-        if self.world.hit_test_cat(nx, ny, ren.aspect()) {
-            self.world.pet_cat();
+        Some((
+            f64_to_f32_clamped(ndc_x, 1.0),
+            f64_to_f32_clamped(ndc_y, 1.0),
+            ren.aspect(),
+        ))
+    }
+
+    fn handle_left_mouse_button(&mut self, state: ElementState) {
+        if state == ElementState::Pressed {
+            self.press_pos = Some(self.cursor_pos);
+            self.last_cursor = Some(self.cursor_pos);
+            if let Some((nx, ny, aspect)) = self.cursor_ndc_and_aspect() {
+                let zone = self.world.pick_pet_zone(nx, ny, aspect);
+                if zone != DesktopPetZone::None {
+                    self.pet_dragging = true;
+                    self.orbit_dragging = false;
+                    self.world.pet_zone_drag(zone, nx, ny, aspect, 0.25);
+                    return;
+                }
+            }
+            self.orbit_dragging = true;
+            self.pet_dragging = false;
+        } else {
+            if self.pet_dragging {
+                self.pet_dragging = false;
+                self.world.stop_petting_pointer();
+            } else if let Some((px, py)) = self.press_pos.take() {
+                let travel = (self.cursor_pos.0 - px).hypot(self.cursor_pos.1 - py);
+                if travel < 6.0
+                    && let Some((nx, ny, aspect)) = self.cursor_ndc_and_aspect()
+                {
+                    let zone = self.world.pick_pet_zone(nx, ny, aspect);
+                    if zone != DesktopPetZone::None {
+                        self.world.pet_zone_click(zone);
+                    } else if let Some(floor_pt) = self.world.raycast_floor(nx, ny, aspect) {
+                        self.world.call_cat_to(floor_pt);
+                    }
+                }
+            }
+            self.orbit_dragging = false;
+            self.press_pos = None;
+            self.last_cursor = None;
+        }
+    }
+
+    fn handle_cursor_moved(&mut self, pos_x: f64, pos_y: f64) {
+        let now = Instant::now();
+        let dt_cursor = now
+            .duration_since(self.last_cursor_time)
+            .as_secs_f32()
+            .clamp(0.004, 0.25);
+        self.last_cursor_time = now;
+
+        let prev = self.last_cursor.unwrap_or(self.cursor_pos);
+        let travel_px = (pos_x - prev.0).hypot(pos_y - prev.1);
+        let speed = f64_to_f32_clamped(travel_px / 400.0, 5.0) / dt_cursor;
+        self.cursor_pos = (pos_x, pos_y);
+
+        if self.pet_dragging {
+            if let Some((nx, ny, aspect)) = self.cursor_ndc_and_aspect() {
+                self.world
+                    .pet_zone_drag(DesktopPetZone::None, nx, ny, aspect, speed.max(0.15));
+            }
+            self.last_cursor = Some((pos_x, pos_y));
+        } else if self.orbit_dragging
+            && let Some((lx, ly)) = self.last_cursor
+        {
+            let dx = f64_to_f32_clamped((pos_x - lx) * 0.008, 1.5);
+            let dy = f64_to_f32_clamped((pos_y - ly) * 0.006, 1.5);
+            self.world.orbit_camera(-dx, dy);
+            self.last_cursor = Some((pos_x, pos_y));
+        } else {
+            if let Some((nx, ny, aspect)) = self.cursor_ndc_and_aspect() {
+                self.world.update_cursor_hover(nx, ny, aspect, speed);
+            }
+            self.last_cursor = Some((pos_x, pos_y));
         }
     }
 }
@@ -257,6 +339,13 @@ impl ApplicationHandler for DesktopApp {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(false) => {
+                self.orbit_dragging = false;
+                self.pet_dragging = false;
+                self.press_pos = None;
+                self.last_cursor = None;
+                self.world.stop_petting_pointer();
+            }
             WindowEvent::Resized(new_size) => {
                 if let Some(ren) = self.renderer.as_mut() {
                     ren.resize(new_size.width, new_size.height);
@@ -272,31 +361,9 @@ impl ApplicationHandler for DesktopApp {
                 state,
                 button: MouseButton::Left,
                 ..
-            } => {
-                self.dragging = state == ElementState::Pressed;
-                if state == ElementState::Pressed {
-                    self.press_pos = Some(self.cursor_pos);
-                    self.last_cursor = Some(self.cursor_pos);
-                } else {
-                    if let Some((px, py)) = self.press_pos.take() {
-                        let travel = (self.cursor_pos.0 - px).hypot(self.cursor_pos.1 - py);
-                        if travel < 6.0 {
-                            self.try_pet_at_cursor();
-                        }
-                    }
-                    self.last_cursor = None;
-                }
-            }
+            } => self.handle_left_mouse_button(state),
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor_pos = (position.x, position.y);
-                if self.dragging
-                    && let Some((lx, ly)) = self.last_cursor
-                {
-                    let dx = f64_to_f32_clamped((position.x - lx) * 0.008, 1.5);
-                    let dy = f64_to_f32_clamped((position.y - ly) * 0.006, 1.5);
-                    self.world.orbit_camera(-dx, dy);
-                    self.last_cursor = Some((position.x, position.y));
-                }
+                self.handle_cursor_moved(position.x, position.y);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let scroll = match delta {
@@ -306,7 +373,8 @@ impl ApplicationHandler for DesktopApp {
                 self.world.zoom_camera(scroll);
             }
             WindowEvent::KeyboardInput { event: key_ev, .. } => {
-                if key_ev.state == ElementState::Pressed
+                if !key_ev.repeat
+                    && key_ev.state == ElementState::Pressed
                     && let PhysicalKey::Code(code) = key_ev.physical_key
                 {
                     self.handle_key_press(event_loop, code);
@@ -325,7 +393,7 @@ impl ApplicationHandler for DesktopApp {
                 self.last_frame = now;
                 self.world.tick(dt);
                 if let Some(ren) = self.renderer.as_mut()
-                    && let Err(err) = ren.render_to_window(&self.world)
+                    && let Err(err) = ren.render_to_window(&mut self.world)
                 {
                     eprintln!("Render error: {err}");
                 }
@@ -356,8 +424,16 @@ impl DesktopApp {
             KeyCode::Digit8 => self.world.select_breed(7),
             KeyCode::Digit9 => self.world.select_breed(8),
             KeyCode::KeyF => self.world.serve_food(),
+            KeyCode::KeyK => self.world.serve_food_kind(FoodKind::DryKibble),
+            KeyCode::KeyE => self.world.serve_food_kind(FoodKind::Treat),
             KeyCode::KeyW => self.world.refresh_water(),
             KeyCode::KeyP => self.world.pet_cat(),
+            KeyCode::KeyB => self.world.brush_coat(),
+            KeyCode::KeyG => self.world.send_slow_blink(),
+            KeyCode::KeyY => self.world.toggle_toy(),
+            KeyCode::KeyV => self.world.toggle_bowl_style(),
+            KeyCode::KeyJ => self.world.toggle_water_placement(),
+            KeyCode::KeyN => self.world.tidy_tray(),
             KeyCode::KeyS => self.world.toggle_sit_or_nap(),
             KeyCode::KeyT => self.world.cycle_time_of_day(),
             KeyCode::KeyL => self.world.toggle_lamp(),

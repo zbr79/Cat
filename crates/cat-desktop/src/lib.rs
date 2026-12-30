@@ -3,17 +3,26 @@
 pub mod assets;
 pub mod game;
 pub mod num;
+pub mod pose;
 pub mod renderer;
 pub mod room_3d;
-pub mod skeleton;
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use crate::assets::{BREED_SPECS, load_rgba_image, resolve_glb_path, resolve_normal_path};
-    use crate::game::{CameraPreset, GameWorld, TimeOfDay};
+    use glam::Vec3;
+
+    use crate::assets::{
+        BREED_SPECS, CatPartKind, CatSubmesh, CatVertex, MorphTargetDelta, MorphWeights,
+        classify_part, load_optional_v4_maps, load_rgba_image, resolve_glb_path,
+        resolve_normal_path,
+    };
+    use crate::game::{
+        CameraPreset, DesktopPetZone, GameWorld, TimeOfDay, room_norm_to_world, world_to_room_norm,
+    };
     use crate::num::{dt_secs_to_ms, f64_to_f32_clamped, unit_f32_to_u8};
+    use crate::pose::sample_ground_y;
     use crate::room_3d::{RoomTextureKind, build_living_room_scene, generate_room_texture};
 
     #[test]
@@ -98,7 +107,7 @@ mod tests {
         world.apply_camera_preset(CameraPreset::HeroThreeQuarter);
         assert!(world.hit_test_cat(0.0, 0.0, 16.0 / 9.0));
 
-        world.cam_target = world.cat_pos + glam::Vec3::new(0.0, 0.22, -4.0);
+        world.cam_target = world.cat_pos + Vec3::new(0.0, 0.22, -4.0);
         assert!(!world.hit_test_cat(0.0, 0.0, 16.0 / 9.0));
     }
 
@@ -118,5 +127,153 @@ mod tests {
             world.tick(1.0 / 30.0);
         }
         assert_eq!(world.skeleton.active_clip(), "Eat_Drink");
+    }
+
+    #[test]
+    fn v4_part_classification_and_breed_iris_parity() {
+        assert_eq!(classify_part("Cat_FurCards"), CatPartKind::FurCards);
+        assert!(!CatPartKind::FurCards.casts_opaque_shadow());
+        assert_eq!(classify_part("Cat_EyeRim_L"), CatPartKind::EyeRim);
+        assert_eq!(classify_part("Cat_EyeRim_R"), CatPartKind::EyeRim);
+        assert_eq!(
+            classify_part("Cat_Eyelid_Up_L"),
+            CatPartKind::EyelidUpperLeft
+        );
+        assert_eq!(
+            classify_part("Cat_Eyelid_Up_R"),
+            CatPartKind::EyelidUpperRight
+        );
+        assert_eq!(
+            classify_part("Cat_Eyelid_Lo_L"),
+            CatPartKind::EyelidLowerLeft
+        );
+        assert_eq!(
+            classify_part("Cat_Eyelid_Lo_R"),
+            CatPartKind::EyelidLowerRight
+        );
+        assert!(CatPartKind::EyelidUpperLeft.is_eyelid());
+        assert!(CatPartKind::Body.casts_opaque_shadow());
+
+        assert_eq!(BREED_SPECS.len(), 9);
+        for (idx, spec) in BREED_SPECS.iter().enumerate() {
+            assert_eq!(usize::from(spec.core_breed_idx), idx);
+        }
+        let persian = &BREED_SPECS[4];
+        assert_eq!(persian.id, "persian_oddeye");
+        assert_eq!(persian.iris_left, "iris_blue.png");
+        assert_eq!(persian.iris_right, "iris_gold.png");
+
+        let maps = load_optional_v4_maps(Path::new("/nonexistent_v4_maps_dir"), None);
+        assert_eq!(
+            maps.presence.flow_len,
+            crate::assets::MapSource::DefaultFallback
+        );
+        assert!(maps.flow_len.width > 0 && !maps.flow_len.rgba.is_empty());
+        assert!(maps.root_ao.width > 0 && !maps.root_ao.rgba.is_empty());
+        assert!(maps.clump_nrm.width > 0 && !maps.clump_nrm.rgba.is_empty());
+        assert!(maps.fur_card_atlas.width > 0 && !maps.fur_card_atlas.rgba.is_empty());
+    }
+
+    #[test]
+    fn morph_target_blending_updates_positions_and_renormalizes_normals() {
+        let base_v = CatVertex {
+            position: [0.0, 0.0, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.5, 0.5],
+            uv1: [0.5, 0.5],
+            fur_attr: [0.7, 0.0, 0.0],
+            card_zone: [0.0, 0.0, 0.0],
+            joints: [0, 0, 0, 0],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        };
+        let sub = CatSubmesh {
+            name: "Cat_Body".to_owned(),
+            kind: CatPartKind::Body,
+            vertices: vec![base_v],
+            indices: vec![0],
+            morph_targets: vec![
+                MorphTargetDelta {
+                    name: "Morph_CobbyBSH".to_owned(),
+                    position_deltas: vec![[0.10, 0.0, 0.0]],
+                    normal_deltas: vec![[0.5, 0.0, 0.0]],
+                },
+                MorphTargetDelta {
+                    name: "Morph_DollPersian".to_owned(),
+                    position_deltas: vec![[0.0, 0.20, 0.0]],
+                    normal_deltas: vec![[0.0, 0.0, 0.0]],
+                },
+            ],
+        };
+        let mut out = Vec::new();
+        sub.apply_morph_weights(
+            MorphWeights {
+                cobby_bsh: 0.6,
+                doll_persian: 0.4,
+                regal_ragdoll: 0.0,
+                sleek_tabby: 0.0,
+            },
+            &mut out,
+        );
+        let v = out.first().copied().unwrap_or(base_v);
+        assert!((v.position[0] - 0.06).abs() < 1e-5);
+        assert!((v.position[1] - 0.08).abs() < 1e-5);
+        let n_len = Vec3::from_array(v.normal).length();
+        assert!((n_len - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn room_coords_camera_clamping_floor_call_and_pet_zones_work() {
+        let scene = build_living_room_scene();
+        let food_x = scene
+            .iter()
+            .find(|p| p.name == "FoodBowl")
+            .map_or(0.0, |p| p.model.w_axis.x);
+        let water_x = scene
+            .iter()
+            .find(|p| p.name == "WaterBowl")
+            .map_or(0.0, |p| p.model.w_axis.x);
+        assert!(
+            food_x < 0.0,
+            "FoodBowl must sit on left side matching cat-core room.rs"
+        );
+        assert!(
+            water_x > 0.0,
+            "Separated WaterBowl must sit on right side matching cat-core room.rs"
+        );
+        let w = room_norm_to_world(0.34, 0.85);
+        let (nx, ny) = world_to_room_norm(w);
+        assert!((nx - 0.34).abs() < 1e-3 && (ny - 0.85).abs() < 1e-3);
+
+        let mut world = GameWorld::new(1);
+        world.cam_yaw = std::f32::consts::PI;
+        world.cam_distance = 2.85;
+        let eye = world.camera_position();
+        assert!(
+            eye.z >= -1.421 && eye.x >= -1.721 && eye.x <= 2.021 && eye.y >= 0.079,
+            "orbit camera must stay clamped inside room walls (got {eye:?})"
+        );
+
+        world.apply_camera_preset(CameraPreset::HeroThreeQuarter);
+        world.call_cat_to(Vec3::new(1.05, 0.0, 0.10));
+        for _ in 0..320 {
+            world.tick(1.0 / 30.0);
+        }
+        assert!(
+            (world.cat_pos.y - sample_ground_y(world.cat_pos.x, world.cat_pos.z)).abs() < 1e-5,
+            "cat_pos.y must track sample_ground_y with zero off-rug floating"
+        );
+        assert!(
+            world.cat_pos.y < 1e-4,
+            "cat walking off rug must stand on oak floor y=0.0, got {}",
+            world.cat_pos.y
+        );
+
+        world.select_breed(0);
+        world.apply_camera_preset(CameraPreset::HeroThreeQuarter);
+        world.update_cursor_hover(0.35, -0.10, 16.0 / 9.0, 0.4);
+        world.tick(1.0 / 30.0);
+        assert!(world.visual.pupil_dilation > 0.05);
+        let zone = world.pick_pet_zone(0.0, 0.0, 16.0 / 9.0);
+        assert_ne!(zone, DesktopPetZone::None);
     }
 }

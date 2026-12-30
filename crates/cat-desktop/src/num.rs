@@ -14,6 +14,45 @@ pub fn unit_f32_to_u8(value: f32) -> u8 {
 }
 
 #[must_use]
+pub fn srgb_to_linear_f32(channel: f32) -> f32 {
+    let c = channel.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[must_use]
+pub fn linear_to_srgb_f32(channel: f32) -> f32 {
+    let c = channel.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[must_use]
+pub fn srgb_rgb_to_linear(rgb: [f32; 3]) -> [f32; 3] {
+    [
+        srgb_to_linear_f32(rgb[0]),
+        srgb_to_linear_f32(rgb[1]),
+        srgb_to_linear_f32(rgb[2]),
+    ]
+}
+
+#[must_use]
+pub fn srgb_u8_to_linear(v: u8) -> f32 {
+    srgb_to_linear_f32(f32::from(v) / 255.0)
+}
+
+#[must_use]
+pub fn linear_to_srgb_u8(v: f32) -> u8 {
+    unit_f32_to_u8(linear_to_srgb_f32(v))
+}
+
+#[must_use]
 pub fn u16_count_to_f32(value: usize) -> f32 {
     let capped = value.min(usize::from(u16::MAX));
     let narrow = u16::try_from(capped).unwrap_or(u16::MAX);

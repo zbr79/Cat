@@ -3,19 +3,28 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
+use cat_core::types::FoodKind;
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 use crate::assets::{
-    BREED_SPECS, CatPartKind, CatRigAsset, LoadedImageRgba, MAX_BONES, load_rgba_image,
-    load_texture_in_dir,
+    BREED_SPECS, CatPartKind, CatRigAsset, CatVertex, LoadedImageRgba, MAX_BONES,
+    load_iris_texture_in_dir, load_optional_v4_maps, load_rgba_image, load_texture_in_dir,
 };
 use crate::game::GameWorld;
-use crate::num::{u16_count_to_f32, u32_dim_to_f32, u32_to_usize_sat, usize_to_u32_sat};
-use crate::room_3d::{RoomTextureKind, RoomVertex, build_living_room_scene, generate_room_texture};
+use crate::num::{
+    linear_to_srgb_u8, srgb_rgb_to_linear, srgb_u8_to_linear, u16_count_to_f32, u32_dim_to_f32,
+    u32_to_usize_sat, unit_f32_to_u8, usize_to_u32_sat,
+};
+use crate::pose::sample_ground_y;
+use crate::room_3d::{
+    FOOD_BOWL_WORLD_POS, RoomTextureKind, RoomVertex, WATER_BOWL_BESIDE_FOOD_POS,
+    WATER_BOWL_SEPARATED_POS, build_living_room_scene, generate_room_texture,
+};
 
-const SHADOW_SIZE: u32 = 1024;
+const SHADOW_SIZE: u32 = 2048;
+const SHADOW_ORTHO_HALF: f32 = 1.18;
 const MSAA_SAMPLES: u32 = 4;
 const FUR_SHELL_COUNT: usize = 16;
 
@@ -33,6 +42,8 @@ struct FrameUniform {
     rim_color: [f32; 4],
     lamp_pos_intensity: [f32; 4],
     exposure_and_sunbeam: [f32; 4],
+    sunbeam_size_and_lux: [f32; 4],
+    contact_paws: [[f32; 4]; 5],
 }
 
 #[repr(C)]
@@ -56,6 +67,9 @@ struct CatModelUniform {
     model: [[f32; 4]; 4],
     tint_roughness: [f32; 4],
     fur_params: [f32; 4],
+    fur_motion_world: [f32; 4],
+    eye_and_bio: [f32; 4],
+    breed_optics: [f32; 4],
 }
 
 #[repr(C)]
@@ -82,6 +96,7 @@ struct GpuRoomPart {
 }
 
 struct GpuCatPart {
+    submesh_index: usize,
     kind: CatPartKind,
     vertex_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
@@ -94,6 +109,13 @@ struct FurShellDraw {
     uniform_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     shell_h: f32,
+}
+
+struct CatSharedViews {
+    normal: wgpu::TextureView,
+    flow_len: wgpu::TextureView,
+    root_ao: wgpu::TextureView,
+    fur_card: wgpu::TextureView,
 }
 
 pub struct CatRenderer3d {
@@ -118,16 +140,19 @@ pub struct CatRenderer3d {
     shadow_skinned_pipeline: wgpu::RenderPipeline,
     room_pipeline: wgpu::RenderPipeline,
     cat_solid_pipeline: wgpu::RenderPipeline,
+    cat_furcards_pipeline: wgpu::RenderPipeline,
     cat_cornea_pipeline: wgpu::RenderPipeline,
     cat_fur_pipeline: wgpu::RenderPipeline,
     cat_mat_layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
-    normal_view: wgpu::TextureView,
+    clamp_sampler: wgpu::Sampler,
+    shared_views: CatSharedViews,
     coat_views: Vec<wgpu::TextureView>,
     iris_views: BTreeMap<String, wgpu::TextureView>,
     room_parts: Vec<GpuRoomPart>,
     cat_parts: Vec<GpuCatPart>,
     fur_shells: Vec<FurShellDraw>,
+    morph_scratch: Vec<CatVertex>,
     loaded_breed_idx: usize,
     pub rig: CatRigAsset,
 }
@@ -234,19 +259,29 @@ impl CatRenderer3d {
         );
         let (msaa_view, depth_view) =
             create_screen_targets(&device, target.color_format, target.width, target.height);
-        let (shadow_view, shadow_sampler, linear_sampler) = create_shadow_and_samplers(&device);
+        let samplers = create_shadow_and_samplers(&device);
         let layouts = create_bind_layouts(&device);
-        let shared = create_shared_uniforms(&device, &layouts, &shadow_view, &shadow_sampler);
+        let shared = create_shared_uniforms(
+            &device,
+            &layouts,
+            &samplers.shadow_view,
+            &samplers.shadow_sampler,
+        );
         let pipes = create_render_pipelines(&device, &layouts, target.color_format);
         let textures = upload_all_textures(&device, &queue, target.tex_dir, target.normal_path)?;
-        let room_parts =
-            upload_room_parts(&device, &layouts, &textures.room_tex_map, &linear_sampler)?;
+        let room_parts = upload_room_parts(
+            &device,
+            &layouts,
+            &textures.room_tex_map,
+            &samplers.linear_sampler,
+        )?;
         let (cat_parts, fur_shells) = upload_cat_and_fur(
             &device,
             &target.rig,
             &layouts.cat_mat,
             &textures,
-            &linear_sampler,
+            &samplers.linear_sampler,
+            &samplers.clamp_sampler,
         )?;
 
         Ok(Self {
@@ -260,7 +295,7 @@ impl CatRenderer3d {
             minimized: false,
             msaa_view,
             depth_view,
-            shadow_view,
+            shadow_view: samplers.shadow_view,
             frame_uniform_buf: shared.frame_uniform_buf,
             frame_bind_group: shared.frame_bind_group,
             bones_uniform_buf: shared.bones_uniform_buf,
@@ -271,16 +306,19 @@ impl CatRenderer3d {
             shadow_skinned_pipeline: pipes.shadow_skinned,
             room_pipeline: pipes.room,
             cat_solid_pipeline: pipes.cat_solid,
+            cat_furcards_pipeline: pipes.cat_furcards,
             cat_cornea_pipeline: pipes.cat_cornea,
             cat_fur_pipeline: pipes.cat_fur,
             cat_mat_layout: layouts.cat_mat,
-            linear_sampler,
-            normal_view: textures.normal_view,
+            linear_sampler: samplers.linear_sampler,
+            clamp_sampler: samplers.clamp_sampler,
+            shared_views: textures.shared_views,
             coat_views: textures.coat_views,
             iris_views: textures.iris_views,
             room_parts,
             cat_parts,
             fur_shells,
+            morph_scratch: Vec::new(),
             loaded_breed_idx: usize::MAX,
             rig: target.rig,
         })
@@ -315,7 +353,7 @@ impl CatRenderer3d {
         u32_dim_to_f32(self.width) / u32_dim_to_f32(self.height).max(1.0)
     }
 
-    fn sync_breed_textures(&mut self, breed_idx: usize) {
+    fn sync_breed_state(&mut self, breed_idx: usize) {
         if self.loaded_breed_idx == breed_idx {
             return;
         }
@@ -331,6 +369,16 @@ impl CatRenderer3d {
         let iris_r = self.iris_views.get(spec.iris_right).unwrap_or(coat_v);
 
         for part in &mut self.cat_parts {
+            if let Some(sub) = self.rig.submeshes.get(part.submesh_index)
+                && !sub.morph_targets.is_empty()
+            {
+                sub.apply_morph_weights(spec.morph_weights, &mut self.morph_scratch);
+                self.queue.write_buffer(
+                    &part.vertex_buf,
+                    0,
+                    bytemuck::cast_slice(&self.morph_scratch),
+                );
+            }
             let tv = match part.kind {
                 CatPartKind::IrisLeft => iris_l,
                 CatPartKind::IrisRight => iris_r,
@@ -341,8 +389,9 @@ impl CatRenderer3d {
                 &self.cat_mat_layout,
                 &part.uniform_buf,
                 tv,
-                &self.normal_view,
+                &self.shared_views,
                 &self.linear_sampler,
+                &self.clamp_sampler,
             );
         }
         for sh in &mut self.fur_shells {
@@ -351,27 +400,41 @@ impl CatRenderer3d {
                 &self.cat_mat_layout,
                 &sh.uniform_buf,
                 coat_v,
-                &self.normal_view,
+                &self.shared_views,
                 &self.linear_sampler,
+                &self.clamp_sampler,
             );
         }
         self.loaded_breed_idx = breed_idx;
     }
 
-    fn update_gpu_uniforms(&mut self, world: &GameWorld) {
-        self.sync_breed_textures(world.breed_index);
+    fn update_gpu_uniforms(&mut self, world: &mut GameWorld) {
+        self.sync_breed_state(world.breed_index);
+        let cat_model = world.cat_model_matrix();
+        let overlay = world.pose_overlay();
+        let bone_mats =
+            world
+                .skeleton
+                .evaluate_full_pose(&self.rig, &overlay, cat_model, 1.0 / 60.0);
+        let bones_u = BoneUniform { mats: bone_mats };
+        self.queue
+            .write_buffer(&self.bones_uniform_buf, 0, bytemuck::bytes_of(&bones_u));
+
         let lit = world.lighting();
         let aspect = self.aspect();
         let view_proj = world.view_proj(aspect);
+        let light_vp = compute_snapped_shadow_vp(world.cat_pos, lit.sun_dir);
 
-        let light_pos = world.cat_pos + lit.sun_dir * 3.0;
-        let light_view = Mat4::look_at_rh(
-            light_pos,
-            world.cat_pos + Vec3::new(0.0, 0.18, 0.0),
-            Vec3::Y,
-        );
-        let light_proj = Mat4::orthographic_rh(-1.8, 1.8, -1.8, 1.8, 0.2, 8.5);
-        let light_vp = light_proj * light_view;
+        let paws = world.skeleton.last_contact_points();
+        let contact_paws = [
+            [paws[0].x, paws[0].y, paws[0].z, 0.028],
+            [paws[1].x, paws[1].y, paws[1].z, 0.028],
+            [paws[2].x, paws[2].y, paws[2].z, 0.028],
+            [paws[3].x, paws[3].y, paws[3].z, 0.028],
+            [paws[4].x, paws[4].y, paws[4].z, 0.105],
+        ];
+        let beam = world.visual.sunbeam_world_rect;
+        let floor_y = sample_ground_y(world.cat_pos.x, world.cat_pos.z);
 
         let cam_pos = world.camera_position();
         let frame_u = FrameUniform {
@@ -395,17 +458,13 @@ impl CatRenderer3d {
                 lit.lamp_pos.z,
                 lit.lamp_intensity,
             ],
-            exposure_and_sunbeam: [lit.exposure, 0.02, 0.06, lit.sunbeam_strength],
+            exposure_and_sunbeam: [lit.exposure, beam[0], beam[1], lit.sunbeam_strength],
+            sunbeam_size_and_lux: [beam[2], beam[3], world.visual.ambient_lux, floor_y],
+            contact_paws,
         };
         self.queue
             .write_buffer(&self.frame_uniform_buf, 0, bytemuck::bytes_of(&frame_u));
 
-        let bone_mats = world.skeleton.compute_skin_matrices(&self.rig);
-        let bones_u = BoneUniform { mats: bone_mats };
-        self.queue
-            .write_buffer(&self.bones_uniform_buf, 0, bytemuck::bytes_of(&bones_u));
-
-        let cat_model = world.cat_model_matrix();
         let cat_shadow_u = ShadowUniform {
             light_view_proj: light_vp.to_cols_array_2d(),
             model: cat_model.to_cols_array_2d(),
@@ -422,36 +481,12 @@ impl CatRenderer3d {
 
     fn update_room_uniforms(&self, world: &GameWorld, light_vp: Mat4) {
         for part in &self.room_parts {
-            let mut model = part.base_model;
-            let mut emissive = part.emissive;
-            let mut tint = part.tint;
-            if part.name == "FoodMound" {
-                let fy = world.food_fill.clamp(0.02, 1.0);
-                model = Mat4::from_translation(Vec3::new(0.56, 0.030, 0.34))
-                    * Mat4::from_scale(Vec3::new(1.0, fy, 1.0))
-                    * Mat4::from_translation(Vec3::new(-0.56, -0.030, -0.34));
-            } else if part.name == "LampShade" {
-                emissive = if world.lamp_on { 0.85 } else { 0.0 };
-            } else if part.name == "WindowSky" {
-                match world.time_of_day {
-                    crate::game::TimeOfDay::Morning => {
-                        tint = [0.85, 0.94, 1.0];
-                        emissive = 0.82;
-                    }
-                    crate::game::TimeOfDay::GoldenSunset => {
-                        tint = [1.0, 0.68, 0.42];
-                        emissive = 0.88;
-                    }
-                    crate::game::TimeOfDay::CozyNight => {
-                        tint = [0.16, 0.22, 0.42];
-                        emissive = 0.32;
-                    }
-                }
-            }
+            let (model, tint, emissive, uv_scroll) = resolve_room_part_state(part, world);
+            let lin_tint = srgb_rgb_to_linear(tint);
             let ru = RoomModelUniform {
                 model: model.to_cols_array_2d(),
-                tint_roughness: [tint[0], tint[1], tint[2], part.roughness],
-                uv_scale_emissive: [part.uv_scale[0], part.uv_scale[1], emissive, 0.0],
+                tint_roughness: [lin_tint[0], lin_tint[1], lin_tint[2], part.roughness],
+                uv_scale_emissive: [part.uv_scale[0], part.uv_scale[1], emissive, uv_scroll],
             };
             self.queue
                 .write_buffer(&part.uniform_buf, 0, bytemuck::bytes_of(&ru));
@@ -466,28 +501,75 @@ impl CatRenderer3d {
 
     fn update_cat_uniforms(&self, world: &GameWorld, cat_model: Mat4) {
         let breed = world.current_breed();
+        let vis = &world.visual;
+        let inertia = vis.fur_inertia_world;
+        let eye_bio = [
+            vis.pupil_dilation,
+            vis.eyelid_open,
+            vis.back_skin_ripple,
+            vis.whisker_spread,
+        ];
+        let fur_motion = [inertia.x, inertia.y, inertia.z, vis.tail_puff];
+        let blue_tap_base = if breed.is_blue_eye_tapetum { 1.0 } else { 0.0 };
+
         for part in &self.cat_parts {
-            let (mode, tint) = match part.kind {
-                CatPartKind::Body => (0.0_f32, [1.0, 1.0, 1.0]),
-                CatPartKind::IrisLeft | CatPartKind::IrisRight => (1.0, [1.0, 1.0, 1.0]),
-                CatPartKind::Cornea => (2.0, [1.0, 1.0, 1.0]),
-                CatPartKind::Eyelid => (3.0, breed.eyelid_rgb),
-                CatPartKind::Whiskers => (3.0, [0.96, 0.94, 0.90]),
+            let (mode, srgb_tint, tap_flag) = match part.kind {
+                CatPartKind::Body => (0.0_f32, [1.0, 1.0, 1.0], blue_tap_base),
+                CatPartKind::IrisLeft => {
+                    let is_blue = if breed.iris_left.contains("blue") {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    (1.0, [1.0, 1.0, 1.0], is_blue)
+                }
+                CatPartKind::IrisRight => {
+                    let is_blue = if breed.iris_right.contains("blue") {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    (1.0, [1.0, 1.0, 1.0], is_blue)
+                }
+                CatPartKind::Cornea => (2.0, [1.0, 1.0, 1.0], blue_tap_base),
+                CatPartKind::EyeRim => (4.0, breed.eye_rim_rgb, blue_tap_base),
+                CatPartKind::Whiskers => (5.0, [0.95, 0.93, 0.89], blue_tap_base),
+                CatPartKind::FurCards => (6.0, [1.0, 1.0, 1.0], blue_tap_base),
+                k if k.is_eyelid() => (3.0, breed.eyelid_rgb, blue_tap_base),
+                _ => (0.0, [1.0, 1.0, 1.0], blue_tap_base),
             };
+            let lin_tint = srgb_rgb_to_linear(srgb_tint);
             let cu = CatModelUniform {
                 model: cat_model.to_cols_array_2d(),
-                tint_roughness: [tint[0], tint[1], tint[2], 0.85],
+                tint_roughness: [lin_tint[0], lin_tint[1], lin_tint[2], vis.coat_gloss],
                 fur_params: [0.0, breed.fur_scale, mode, world.elapsed_secs],
+                fur_motion_world: fur_motion,
+                eye_and_bio: eye_bio,
+                breed_optics: [
+                    breed.agouti_sheen,
+                    breed.ear_sss_melanin,
+                    vis.nose_wetness,
+                    tap_flag,
+                ],
             };
             self.queue
                 .write_buffer(&part.uniform_buf, 0, bytemuck::bytes_of(&cu));
         }
 
+        let breed_optics = [
+            breed.agouti_sheen,
+            breed.ear_sss_melanin,
+            vis.nose_wetness,
+            blue_tap_base,
+        ];
         for sh in &self.fur_shells {
             let cu = CatModelUniform {
                 model: cat_model.to_cols_array_2d(),
-                tint_roughness: [1.0, 1.0, 1.0, 0.92],
+                tint_roughness: [1.0, 1.0, 1.0, vis.coat_gloss],
                 fur_params: [sh.shell_h, breed.fur_scale, 0.0, world.elapsed_secs],
+                fur_motion_world: fur_motion,
+                eye_and_bio: eye_bio,
+                breed_optics,
             };
             self.queue
                 .write_buffer(&sh.uniform_buf, 0, bytemuck::bytes_of(&cu));
@@ -523,7 +605,7 @@ impl CatRenderer3d {
         spass.set_bind_group(0, &self.cat_shadow_bind_group, &[]);
         spass.set_bind_group(1, &self.bones_bind_group, &[]);
         for part in &self.cat_parts {
-            if part.kind != CatPartKind::Body {
+            if !part.kind.casts_opaque_shadow() {
                 continue;
             }
             spass.set_vertex_buffer(0, part.vertex_buf.slice(..));
@@ -578,7 +660,33 @@ impl CatRenderer3d {
         rpass.set_bind_group(0, &self.frame_bind_group, &[]);
         rpass.set_bind_group(1, &self.bones_bind_group, &[]);
         for part in &self.cat_parts {
-            if part.kind == CatPartKind::Cornea {
+            if matches!(part.kind, CatPartKind::Cornea | CatPartKind::FurCards) {
+                continue;
+            }
+            rpass.set_bind_group(2, &part.bind_group, &[]);
+            rpass.set_vertex_buffer(0, part.vertex_buf.slice(..));
+            rpass.set_index_buffer(part.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            rpass.draw_indexed(0..part.index_count, 0, 0..1);
+        }
+
+        rpass.set_pipeline(&self.cat_furcards_pipeline);
+        rpass.set_bind_group(0, &self.frame_bind_group, &[]);
+        rpass.set_bind_group(1, &self.bones_bind_group, &[]);
+        for part in &self.cat_parts {
+            if part.kind != CatPartKind::FurCards {
+                continue;
+            }
+            rpass.set_bind_group(2, &part.bind_group, &[]);
+            rpass.set_vertex_buffer(0, part.vertex_buf.slice(..));
+            rpass.set_index_buffer(part.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            rpass.draw_indexed(0..part.index_count, 0, 0..1);
+        }
+
+        rpass.set_pipeline(&self.cat_cornea_pipeline);
+        rpass.set_bind_group(0, &self.frame_bind_group, &[]);
+        rpass.set_bind_group(1, &self.bones_bind_group, &[]);
+        for part in &self.cat_parts {
+            if part.kind != CatPartKind::Cornea {
                 continue;
             }
             rpass.set_bind_group(2, &part.bind_group, &[]);
@@ -602,19 +710,6 @@ impl CatRenderer3d {
                 rpass.draw_indexed(0..body.index_count, 0, 0..1);
             }
         }
-
-        rpass.set_pipeline(&self.cat_cornea_pipeline);
-        rpass.set_bind_group(0, &self.frame_bind_group, &[]);
-        rpass.set_bind_group(1, &self.bones_bind_group, &[]);
-        for part in &self.cat_parts {
-            if part.kind != CatPartKind::Cornea {
-                continue;
-            }
-            rpass.set_bind_group(2, &part.bind_group, &[]);
-            rpass.set_vertex_buffer(0, part.vertex_buf.slice(..));
-            rpass.set_index_buffer(part.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            rpass.draw_indexed(0..part.index_count, 0, 0..1);
-        }
     }
 
     fn encode_scene_passes(
@@ -627,7 +722,7 @@ impl CatRenderer3d {
         self.encode_main_pass(encoder, resolve_target, clear_rgba);
     }
 
-    pub fn render_to_window(&mut self, world: &GameWorld) -> Result<(), String> {
+    pub fn render_to_window(&mut self, world: &mut GameWorld) -> Result<(), String> {
         if self.minimized || self.width == 0 || self.height == 0 {
             return Ok(());
         }
@@ -661,7 +756,7 @@ impl CatRenderer3d {
         Ok(())
     }
 
-    pub fn render_to_rgba(&mut self, world: &GameWorld) -> Result<LoadedImageRgba, String> {
+    pub fn render_to_rgba(&mut self, world: &mut GameWorld) -> Result<LoadedImageRgba, String> {
         self.update_gpu_uniforms(world);
         let target_tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("headless_resolve"),
@@ -752,6 +847,180 @@ impl CatRenderer3d {
     }
 }
 
+fn resolve_room_part_state(part: &GpuRoomPart, world: &GameWorld) -> (Mat4, [f32; 3], f32, f32) {
+    let vis = &world.visual;
+    let room = &vis.room;
+    let water_pos = if room.water_separated {
+        WATER_BOWL_SEPARATED_POS
+    } else {
+        WATER_BOWL_BESIDE_FOOD_POS
+    };
+    let hidden = Mat4::from_translation(Vec3::new(0.0, -5.0, 0.0)) * Mat4::from_scale(Vec3::ZERO);
+    let mut model = part.base_model;
+    let mut emissive = part.emissive;
+    let mut tint = part.tint;
+    let mut uv_scroll = 0.0_f32;
+    match part.name {
+        "FoodBowl" => {
+            let sy = if room.bowl_shallow { 0.80 } else { 1.18 };
+            model = Mat4::from_translation(FOOD_BOWL_WORLD_POS)
+                * Mat4::from_scale(Vec3::new(1.0, sy, 1.0));
+        }
+        "FoodMound" => {
+            if room.food_fill <= 0.01 || room.food_kind == FoodKind::None {
+                model = hidden;
+            } else {
+                let base_tint = match room.food_kind {
+                    FoodKind::Wet => [0.84, 0.48, 0.35],
+                    FoodKind::DryKibble => [0.56, 0.38, 0.24],
+                    FoodKind::Treat => [0.90, 0.72, 0.42],
+                    FoodKind::None => [0.0, 0.0, 0.0],
+                };
+                let fresh = 0.55 + 0.45 * room.food_freshness.clamp(0.0, 1.0);
+                tint = [
+                    base_tint[0] * fresh,
+                    base_tint[1] * fresh,
+                    base_tint[2] * fresh,
+                ];
+                let fy = room.food_fill.clamp(0.05, 1.0);
+                model = Mat4::from_translation(FOOD_BOWL_WORLD_POS)
+                    * Mat4::from_scale(Vec3::new(1.0, fy, 1.0));
+            }
+        }
+        "WaterBowl" => model = Mat4::from_translation(water_pos),
+        "WaterSurface" => {
+            if room.water_fill <= 0.01 {
+                model = hidden;
+            } else {
+                let drop = (1.0 - room.water_fill.clamp(0.0, 1.0)) * 0.026;
+                model = Mat4::from_translation(water_pos - Vec3::new(0.0, drop, 0.0));
+                if room.fountain_active {
+                    uv_scroll = (world.elapsed_secs * 0.35).fract();
+                    emissive = 0.14;
+                }
+            }
+        }
+        "ToyBall" => {
+            model = if room.toy_active {
+                Mat4::from_translation(vis.toy_world_pos)
+            } else {
+                hidden
+            };
+        }
+        "LitterTray" => {
+            let tidy = 0.65 + 0.35 * room.tray_tidy.clamp(0.0, 1.0);
+            tint = [
+                part.tint[0] * tidy,
+                part.tint[1] * tidy,
+                part.tint[2] * tidy,
+            ];
+        }
+        "LampShade" => emissive = if world.lamp_on { 0.85 } else { 0.0 },
+        "WindowSky" => match world.time_of_day {
+            crate::game::TimeOfDay::Morning => {
+                tint = [0.88, 0.95, 1.0];
+                emissive = 0.92;
+            }
+            crate::game::TimeOfDay::GoldenSunset => {
+                tint = [1.0, 0.66, 0.38];
+                emissive = 0.96;
+            }
+            crate::game::TimeOfDay::CozyNight => {
+                tint = [0.14, 0.20, 0.40];
+                emissive = 0.28;
+            }
+        },
+        _ => {}
+    }
+    (model, tint, emissive, uv_scroll)
+}
+
+fn compute_snapped_shadow_vp(cat_pos: Vec3, sun_dir: Vec3) -> Mat4 {
+    let dir = sun_dir.normalize_or_zero();
+    let up_ref = if dir.y.abs() > 0.96 { Vec3::Z } else { Vec3::Y };
+    let right = up_ref.cross(dir).normalize_or_zero();
+    let up = dir.cross(right).normalize_or_zero();
+
+    let center = cat_pos + Vec3::new(0.0, 0.18, 0.0);
+    let texel_w = (2.0 * SHADOW_ORTHO_HALF) / u32_dim_to_f32(SHADOW_SIZE);
+    let snap_x = (center.dot(right) / texel_w).round() * texel_w;
+    let snap_y = (center.dot(up) / texel_w).round() * texel_w;
+    let depth_z = center.dot(dir);
+    let snapped_target = right * snap_x + up * snap_y + dir * depth_z;
+
+    let light_pos = snapped_target + dir * 2.6;
+    let light_view = Mat4::look_at_rh(light_pos, snapped_target, up);
+    let light_proj = Mat4::orthographic_rh(
+        -SHADOW_ORTHO_HALF,
+        SHADOW_ORTHO_HALF,
+        -SHADOW_ORTHO_HALF,
+        SHADOW_ORTHO_HALF,
+        0.6,
+        4.8,
+    );
+    light_proj * light_view
+}
+
+fn generate_mip_chain_rgba(img: &LoadedImageRgba, srgb: bool) -> Vec<(u32, u32, Vec<u8>)> {
+    let mut mips = Vec::new();
+    let mut cur_w = img.width.max(1);
+    let mut cur_h = img.height.max(1);
+    let mut cur_data = img.rgba.clone();
+    mips.push((cur_w, cur_h, cur_data.clone()));
+
+    while cur_w > 1 || cur_h > 1 {
+        let next_w = (cur_w / 2).max(1);
+        let next_h = (cur_h / 2).max(1);
+        let dst_width = u32_to_usize_sat(next_w);
+        let dst_height = u32_to_usize_sat(next_h);
+        let src_width = u32_to_usize_sat(cur_w);
+        let src_height = u32_to_usize_sat(cur_h);
+        let mut next_data = Vec::with_capacity(dst_width * dst_height * 4);
+        for y in 0..dst_height {
+            let sy0 = (y * 2).min(src_height - 1);
+            let sy1 = (sy0 + 1).min(src_height - 1);
+            for x in 0..dst_width {
+                let sx0 = (x * 2).min(src_width - 1);
+                let sx1 = (sx0 + 1).min(src_width - 1);
+                let coords = [(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)];
+                let mut acc = [0.0_f32; 4];
+                for (sx, sy) in coords {
+                    let base = (sy * src_width + sx) * 4;
+                    let r = cur_data.get(base).copied().unwrap_or(0);
+                    let g = cur_data.get(base + 1).copied().unwrap_or(0);
+                    let b = cur_data.get(base + 2).copied().unwrap_or(0);
+                    let a = cur_data.get(base + 3).copied().unwrap_or(255);
+                    if srgb {
+                        acc[0] += srgb_u8_to_linear(r);
+                        acc[1] += srgb_u8_to_linear(g);
+                        acc[2] += srgb_u8_to_linear(b);
+                    } else {
+                        acc[0] += f32::from(r) / 255.0;
+                        acc[1] += f32::from(g) / 255.0;
+                        acc[2] += f32::from(b) / 255.0;
+                    }
+                    acc[3] += f32::from(a) / 255.0;
+                }
+                if srgb {
+                    next_data.push(linear_to_srgb_u8(acc[0] * 0.25));
+                    next_data.push(linear_to_srgb_u8(acc[1] * 0.25));
+                    next_data.push(linear_to_srgb_u8(acc[2] * 0.25));
+                } else {
+                    next_data.push(unit_f32_to_u8(acc[0] * 0.25));
+                    next_data.push(unit_f32_to_u8(acc[1] * 0.25));
+                    next_data.push(unit_f32_to_u8(acc[2] * 0.25));
+                }
+                next_data.push(unit_f32_to_u8(acc[3] * 0.25));
+            }
+        }
+        mips.push((next_w, next_h, next_data.clone()));
+        cur_w = next_w;
+        cur_h = next_h;
+        cur_data = next_data;
+    }
+    mips
+}
+
 fn usize_to_u64(v: usize) -> u64 {
     u64::try_from(v).unwrap_or(u64::MAX)
 }
@@ -808,8 +1077,9 @@ fn make_cat_mat_bg(
     layout: &wgpu::BindGroupLayout,
     uniform_buf: &wgpu::Buffer,
     albedo: &wgpu::TextureView,
-    normal: &wgpu::TextureView,
-    sampler: &wgpu::Sampler,
+    shared: &CatSharedViews,
+    linear_sampler: &wgpu::Sampler,
+    clamp_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("cat_mat_bg"),
@@ -825,11 +1095,27 @@ fn make_cat_mat_bg(
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::TextureView(normal),
+                resource: wgpu::BindingResource::TextureView(&shared.normal),
             },
             wgpu::BindGroupEntry {
                 binding: 3,
-                resource: wgpu::BindingResource::Sampler(sampler),
+                resource: wgpu::BindingResource::TextureView(&shared.flow_len),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&shared.root_ao),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&shared.fur_card),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::Sampler(linear_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::Sampler(clamp_sampler),
             },
         ],
     })
@@ -847,6 +1133,8 @@ fn upload_rgba_texture(
     } else {
         wgpu::TextureFormat::Rgba8Unorm
     };
+    let mips = generate_mip_chain_rgba(img, srgb);
+    let mip_level_count = usize_to_u32_sat(mips.len()).max(1);
     let size = wgpu::Extent3d {
         width: img.width.max(1),
         height: img.height.max(1),
@@ -855,28 +1143,34 @@ fn upload_rgba_texture(
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size,
-        mip_level_count: 1,
+        mip_level_count,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &tex,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        &img.rgba,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(img.width.max(1) * 4),
-            rows_per_image: Some(img.height.max(1)),
-        },
-        size,
-    );
+    for (level, (mw, mh, data)) in mips.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: usize_to_u32_sat(level),
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(*mw * 4),
+                rows_per_image: Some(*mh),
+            },
+            wgpu::Extent3d {
+                width: *mw,
+                height: *mh,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
@@ -924,9 +1218,9 @@ fn shadow_depth_state() -> wgpu::DepthStencilState {
         depth_compare: wgpu::CompareFunction::Less,
         stencil: wgpu::StencilState::default(),
         bias: wgpu::DepthBiasState {
-            constant: 2,
-            slope_scale: 2.0,
-            clamp: 0.0,
+            constant: 1,
+            slope_scale: 1.0,
+            clamp: 0.01,
         },
     }
 }
@@ -956,16 +1250,18 @@ fn room_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 }
 
 fn cat_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    const ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
         0 => Float32x3,
         1 => Float32x3,
         2 => Float32x2,
-        3 => Float32x3,
-        4 => Uint32x4,
-        5 => Float32x4,
+        3 => Float32x2,
+        4 => Float32x3,
+        5 => Float32x3,
+        6 => Uint32x4,
+        7 => Float32x4,
     ];
     wgpu::VertexBufferLayout {
-        array_stride: usize_to_u64(std::mem::size_of::<crate::assets::CatVertex>()),
+        array_stride: usize_to_u64(std::mem::size_of::<CatVertex>()),
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &ATTRS,
     }
@@ -980,6 +1276,13 @@ struct InitTarget<'a> {
     rig: CatRigAsset,
     tex_dir: &'a Path,
     normal_path: &'a Path,
+}
+
+struct SamplersAndShadow {
+    shadow_view: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
+    linear_sampler: wgpu::Sampler,
+    clamp_sampler: wgpu::Sampler,
 }
 
 struct BindLayouts {
@@ -1004,12 +1307,13 @@ struct RenderPipelines {
     shadow_skinned: wgpu::RenderPipeline,
     room: wgpu::RenderPipeline,
     cat_solid: wgpu::RenderPipeline,
+    cat_furcards: wgpu::RenderPipeline,
     cat_cornea: wgpu::RenderPipeline,
     cat_fur: wgpu::RenderPipeline,
 }
 
 struct UploadedTextures {
-    normal_view: wgpu::TextureView,
+    shared_views: CatSharedViews,
     coat_views: Vec<wgpu::TextureView>,
     iris_views: BTreeMap<String, wgpu::TextureView>,
     room_tex_map: BTreeMap<u8, wgpu::TextureView>,
@@ -1047,11 +1351,9 @@ fn configure_surface(
     (Some(surf), Some(cfg))
 }
 
-fn create_shadow_and_samplers(
-    device: &wgpu::Device,
-) -> (wgpu::TextureView, wgpu::Sampler, wgpu::Sampler) {
+fn create_shadow_and_samplers(device: &wgpu::Device) -> SamplersAndShadow {
     let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("shadow_map"),
+        label: Some("shadow_map_2048"),
         size: wgpu::Extent3d {
             width: SHADOW_SIZE,
             height: SHADOW_SIZE,
@@ -1075,15 +1377,31 @@ fn create_shadow_and_samplers(
         ..Default::default()
     });
     let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("linear_wrap_sampler"),
+        label: Some("linear_aniso_wrap_sampler"),
         address_mode_u: wgpu::AddressMode::Repeat,
         address_mode_v: wgpu::AddressMode::Repeat,
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::FilterMode::Linear,
+        anisotropy_clamp: 8,
         ..Default::default()
     });
-    (shadow_view, shadow_sampler, linear_sampler)
+    let clamp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("linear_aniso_clamp_sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::FilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..Default::default()
+    });
+    SamplersAndShadow {
+        shadow_view,
+        shadow_sampler,
+        linear_sampler,
+        clamp_sampler,
+    }
 }
 
 fn create_bind_layouts(device: &wgpu::Device) -> BindLayouts {
@@ -1131,7 +1449,11 @@ fn create_bind_layouts(device: &wgpu::Device) -> BindLayouts {
             uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
             tex2d_entry(1),
             tex2d_entry(2),
-            sampler_entry(3),
+            tex2d_entry(3),
+            tex2d_entry(4),
+            tex2d_entry(5),
+            sampler_entry(6),
+            sampler_entry(7),
         ],
     });
     BindLayouts {
@@ -1223,12 +1545,14 @@ fn create_render_pipelines(
 ) -> RenderPipelines {
     let (shadow_static, shadow_skinned, room) =
         create_shadow_and_room_pipelines(device, layouts, color_format);
-    let (cat_solid, cat_cornea, cat_fur) = create_cat_pipelines(device, layouts, color_format);
+    let (cat_solid, cat_furcards, cat_cornea, cat_fur) =
+        create_cat_pipelines(device, layouts, color_format);
     RenderPipelines {
         shadow_static,
         shadow_skinned,
         room,
         cat_solid,
+        cat_furcards,
         cat_cornea,
         cat_fur,
     }
@@ -1278,7 +1602,7 @@ fn create_shadow_and_room_pipelines(
         },
         fragment: None,
         primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Front),
+            cull_mode: Some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(shadow_depth_state()),
@@ -1398,6 +1722,7 @@ fn create_cat_pipelines(
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
 ) {
     let cat_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("cat_wgsl"),
@@ -1423,6 +1748,28 @@ fn create_cat_pipelines(
             alpha_to_coverage: false,
         },
     );
+    let cat_furcards = build_cat_pipeline(
+        device,
+        &cat_pl,
+        &cat_shader,
+        color_format,
+        &CatPipelineSpec {
+            label: "cat_furcards_pipe",
+            frag_entry: "fs_cat_furcards",
+            blend: wgpu::BlendState::ALPHA_BLENDING,
+            cull_mode: None,
+            depth_write: false,
+            alpha_to_coverage: false,
+        },
+    );
+    let cornea_blend = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent::OVER,
+    };
     let cat_cornea = build_cat_pipeline(
         device,
         &cat_pl,
@@ -1431,7 +1778,7 @@ fn create_cat_pipelines(
         &CatPipelineSpec {
             label: "cat_cornea_pipe",
             frag_entry: "fs_cat_solid",
-            blend: wgpu::BlendState::ALPHA_BLENDING,
+            blend: cornea_blend,
             cull_mode: Some(wgpu::Face::Back),
             depth_write: false,
             alpha_to_coverage: false,
@@ -1446,12 +1793,12 @@ fn create_cat_pipelines(
             label: "cat_fur_pipe",
             frag_entry: "fs_cat_fur",
             blend: wgpu::BlendState::ALPHA_BLENDING,
-            cull_mode: None,
-            depth_write: true,
-            alpha_to_coverage: true,
+            cull_mode: Some(wgpu::Face::Back),
+            depth_write: false,
+            alpha_to_coverage: false,
         },
     );
-    (cat_solid, cat_cornea, cat_fur)
+    (cat_solid, cat_furcards, cat_cornea, cat_fur)
 }
 
 fn request_best_adapter(
@@ -1480,7 +1827,19 @@ fn upload_all_textures(
     normal_path: &Path,
 ) -> Result<UploadedTextures, String> {
     let normal_img = load_rgba_image(normal_path)?;
-    let normal_view = upload_rgba_texture(device, queue, "cat_normal", &normal_img, false);
+    let v4_maps = load_optional_v4_maps(tex_dir, Some(&normal_img));
+    let shared_views = CatSharedViews {
+        normal: upload_rgba_texture(device, queue, "cat_clump_nrm", &v4_maps.clump_nrm, false),
+        flow_len: upload_rgba_texture(device, queue, "cat_flow_len", &v4_maps.flow_len, false),
+        root_ao: upload_rgba_texture(device, queue, "cat_root_ao", &v4_maps.root_ao, false),
+        fur_card: upload_rgba_texture(
+            device,
+            queue,
+            "fur_card_atlas",
+            &v4_maps.fur_card_atlas,
+            false,
+        ),
+    };
 
     let mut coat_views = Vec::with_capacity(BREED_SPECS.len());
     for spec in &BREED_SPECS {
@@ -1492,11 +1851,10 @@ fn upload_all_textures(
     for fname in [
         "iris_blue.png",
         "iris_copper.png",
-        "iris_amber.png",
-        "iris_violet.png",
-        "iris_bluegrey.png",
+        "iris_gold.png",
+        "iris_emerald.png",
     ] {
-        let img = load_texture_in_dir(tex_dir, fname)?;
+        let img = load_iris_texture_in_dir(tex_dir, fname)?;
         iris_views.insert(
             fname.to_owned(),
             upload_rgba_texture(device, queue, fname, &img, true),
@@ -1521,7 +1879,7 @@ fn upload_all_textures(
     }
 
     Ok(UploadedTextures {
-        normal_view,
+        shared_views,
         coat_views,
         iris_views,
         room_tex_map,
@@ -1614,6 +1972,7 @@ fn upload_cat_and_fur(
     cat_mat_layout: &wgpu::BindGroupLayout,
     textures: &UploadedTextures,
     linear_sampler: &wgpu::Sampler,
+    clamp_sampler: &wgpu::Sampler,
 ) -> Result<(Vec<GpuCatPart>, Vec<FurShellDraw>), String> {
     let default_coat = textures
         .coat_views
@@ -1625,11 +1984,11 @@ fn upload_cat_and_fur(
         .ok_or_else(|| "missing default iris texture".to_owned())?;
 
     let mut cat_parts = Vec::new();
-    for sub in &rig.submeshes {
+    for (sub_idx, sub) in rig.submeshes.iter().enumerate() {
         let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&sub.name),
             contents: bytemuck::cast_slice(&sub.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
         let index_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&sub.name),
@@ -1651,10 +2010,12 @@ fn upload_cat_and_fur(
             cat_mat_layout,
             &uniform_buf,
             tex_v,
-            &textures.normal_view,
+            &textures.shared_views,
             linear_sampler,
+            clamp_sampler,
         );
         cat_parts.push(GpuCatPart {
+            submesh_index: sub_idx,
             kind: sub.kind,
             vertex_buf,
             index_buf,
@@ -1667,7 +2028,8 @@ fn upload_cat_and_fur(
     let mut fur_shells = Vec::with_capacity(FUR_SHELL_COUNT);
     let shell_denom = u16_count_to_f32(FUR_SHELL_COUNT);
     for i in 1..=FUR_SHELL_COUNT {
-        let shell_h = u16_count_to_f32(i) / shell_denom;
+        let t = u16_count_to_f32(i) / shell_denom;
+        let shell_h = t.powf(1.25);
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fur_shell_uniform"),
             size: usize_to_u64(std::mem::size_of::<CatModelUniform>()),
@@ -1679,8 +2041,9 @@ fn upload_cat_and_fur(
             cat_mat_layout,
             &uniform_buf,
             default_coat,
-            &textures.normal_view,
+            &textures.shared_views,
             linear_sampler,
+            clamp_sampler,
         );
         fur_shells.push(FurShellDraw {
             uniform_buf,

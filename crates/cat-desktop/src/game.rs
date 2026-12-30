@@ -1,10 +1,17 @@
 use cat_core::CatSimulation;
-use cat_core::types::{BreedArchetypeId, FoodKind, PetZone, PostureState, RoomAnchorId};
+use cat_core::types::{
+    ActionClip, BlinkMode, BreedArchetypeId, FoodKind, IntentionKind, PetZone, PostureState,
+    RoomAnchorId, RoomSnapshot, SleepStage, TimeSnapshot, VocalKind,
+};
 use glam::{Mat4, Vec3};
 
 use crate::assets::{BREED_SPECS, BreedSpec};
-use crate::num::u64_to_u32_lo;
-use crate::skeleton::SkeletonPlayer;
+use crate::num::{srgb_to_linear_f32, u64_to_u32_lo};
+use crate::pose::{LoopMode, PoseGraphPlayer, PoseOverlay, sample_ground_y};
+use crate::room_3d::{
+    CARDBOARD_BOX_WORLD_POS, FOOD_BOWL_WORLD_POS, LITTER_TRAY_WORLD_POS,
+    WATER_BOWL_BESIDE_FOOD_POS, WATER_BOWL_SEPARATED_POS,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CameraPreset {
@@ -33,7 +40,7 @@ impl TimeOfDay {
     #[must_use]
     pub const fn clock_hour(self) -> f32 {
         match self {
-            Self::Morning => 9.5,
+            Self::Morning => 10.5,
             Self::GoldenSunset => 17.5,
             Self::CozyNight => 21.5,
         }
@@ -45,6 +52,59 @@ impl TimeOfDay {
             Self::Morning => "Morning",
             Self::GoldenSunset => "Golden Sunset",
             Self::CozyNight => "Cozy Night",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopPetZone {
+    None,
+    Forehead,
+    Chin,
+    Cheek,
+    NeckChest,
+    Back,
+    TailBase,
+    Belly,
+    Paws,
+    TailShaft,
+    Ears,
+}
+
+impl DesktopPetZone {
+    #[must_use]
+    pub const fn to_core_zone(self) -> PetZone {
+        match self {
+            Self::None => PetZone::None,
+            Self::Forehead | Self::Ears => PetZone::Forehead,
+            Self::Chin => PetZone::Chin,
+            Self::Cheek | Self::NeckChest => PetZone::Cheek,
+            Self::Back => PetZone::Back,
+            Self::TailBase | Self::TailShaft => PetZone::TailBase,
+            Self::Belly => PetZone::Belly,
+            Self::Paws => PetZone::Paws,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_aversive(self) -> bool {
+        matches!(self, Self::Belly | Self::Paws | Self::TailShaft)
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Forehead => "Forehead",
+            Self::Chin => "Chin",
+            Self::Cheek => "Cheek",
+            Self::NeckChest => "Neck/Chest",
+            Self::Back => "Back",
+            Self::TailBase => "Tail Base",
+            Self::Belly => "Belly",
+            Self::Paws => "Paws",
+            Self::TailShaft => "Tail",
+            Self::Ears => "Ears",
         }
     }
 }
@@ -64,25 +124,184 @@ pub struct LightingParams {
     pub clear_color: [f64; 4],
 }
 
-const NATURAL_WALK_SPEED: f32 = 0.1846;
-const BOWL_FOOD_WORLD: Vec3 = Vec3::new(0.56, 0.011, 0.34);
-const BOWL_WATER_WORLD: Vec3 = Vec3::new(-0.62, 0.011, 0.36);
+#[derive(Debug, Clone)]
+pub struct CatVisualRenderState {
+    pub eyelid_open: f32,
+    pub eyelid_up_l: f32,
+    pub eyelid_up_r: f32,
+    pub eyelid_lo_l: f32,
+    pub eyelid_lo_r: f32,
+    pub blink_mode: BlinkMode,
+    pub pupil_dilation: f32,
+    pub gaze_x: f32,
+    pub gaze_y: f32,
+    pub eye_yaw: f32,
+    pub eye_pitch: f32,
+    pub head_yaw: f32,
+    pub head_pitch: f32,
+    pub head_roll: f32,
+    pub ear_left_yaw: f32,
+    pub ear_left_pitch: f32,
+    pub ear_right_yaw: f32,
+    pub ear_right_pitch: f32,
+    pub ear_flatten: f32,
+    pub tail_elevation: f32,
+    pub tail_sway: f32,
+    pub tail_curl: f32,
+    pub tail_tuck: f32,
+    pub tail_puff: f32,
+    pub breathing_phase: f32,
+    pub breathing_bpm: f32,
+    pub jaw_open: f32,
+    pub rem_twitch: f32,
+    pub back_skin_ripple: f32,
+    pub whisker_spread: f32,
+    pub coat_gloss: f32,
+    pub body_tension: f32,
+    pub overstim_stage: u8,
+    pub ear_scale: f32,
+    pub posture: PostureState,
+    pub sleep_stage: SleepStage,
+    pub action: ActionClip,
+    pub intention: IntentionKind,
+    pub spine_curve_yaw: f32,
+    pub spine_bank_roll: f32,
+    pub spine_arch_pitch: f32,
+    pub fur_inertia_world: Vec3,
+    pub nose_wetness: f32,
+    pub sunbeam_world_rect: [f32; 4],
+    pub sunbeam_warmth: f32,
+    pub ambient_lux: f32,
+    pub target_fps: u32,
+    pub days_together: u32,
+    pub room: RoomSnapshot,
+    pub toy_world_pos: Vec3,
+    pub status_line: String,
+    pub warning_cue: String,
+}
+
+impl Default for CatVisualRenderState {
+    fn default() -> Self {
+        Self {
+            eyelid_open: 0.92,
+            eyelid_up_l: -0.06,
+            eyelid_up_r: -0.06,
+            eyelid_lo_l: 0.02,
+            eyelid_lo_r: 0.02,
+            blink_mode: BlinkMode::Normal,
+            pupil_dilation: 0.36,
+            gaze_x: 0.5,
+            gaze_y: 0.5,
+            eye_yaw: 0.0,
+            eye_pitch: 0.0,
+            head_yaw: 0.0,
+            head_pitch: 0.0,
+            head_roll: 0.0,
+            ear_left_yaw: 0.0,
+            ear_left_pitch: 0.0,
+            ear_right_yaw: 0.0,
+            ear_right_pitch: 0.0,
+            ear_flatten: 0.0,
+            tail_elevation: 0.55,
+            tail_sway: 0.0,
+            tail_curl: 0.30,
+            tail_tuck: 0.0,
+            tail_puff: 0.0,
+            breathing_phase: 0.0,
+            breathing_bpm: 24.0,
+            jaw_open: 0.0,
+            rem_twitch: 0.0,
+            back_skin_ripple: 0.0,
+            whisker_spread: 0.0,
+            coat_gloss: 0.55,
+            body_tension: 0.20,
+            overstim_stage: 0,
+            ear_scale: 1.0,
+            posture: PostureState::Stand,
+            sleep_stage: SleepStage::Awake,
+            action: ActionClip::None,
+            intention: IntentionKind::Patrol,
+            spine_curve_yaw: 0.0,
+            spine_bank_roll: 0.0,
+            spine_arch_pitch: 0.0,
+            fur_inertia_world: Vec3::ZERO,
+            nose_wetness: 0.72,
+            sunbeam_world_rect: [0.02, 0.06, 0.55, 0.42],
+            sunbeam_warmth: 0.65,
+            ambient_lux: 0.75,
+            target_fps: 60,
+            days_together: 1,
+            room: RoomSnapshot {
+                food_kind: FoodKind::Wet,
+                food_fill: 0.75,
+                food_freshness: 1.0,
+                bowl_shallow: true,
+                water_fill: 0.90,
+                water_separated: true,
+                fountain_active: true,
+                toy_active: false,
+                toy_x: 0.5,
+                toy_y: 0.5,
+                tray_tidy: 0.92,
+            },
+            toy_world_pos: Vec3::new(0.0, -2.0, 0.0),
+            status_line: String::new(),
+            warning_cue: String::new(),
+        }
+    }
+}
+
+#[must_use]
+pub fn room_norm_to_world(nx: f32, ny: f32) -> Vec3 {
+    let x = ((nx.clamp(0.0, 1.0) - 0.50) * 2.80).clamp(-1.38, 1.55);
+    let z = ((ny.clamp(0.0, 1.0) - 0.68) * 2.10 + 0.04).clamp(-1.05, 1.12);
+    Vec3::new(x, sample_ground_y(x, z), z)
+}
+
+#[must_use]
+pub fn world_to_room_norm(pos: Vec3) -> (f32, f32) {
+    let nx = (pos.x / 2.80 + 0.50).clamp(0.0, 1.0);
+    let ny = ((pos.z - 0.04) / 2.10 + 0.68).clamp(0.0, 1.0);
+    (nx, ny)
+}
+
+const ROOM_WALK_MIN_X: f32 = -1.35;
+const ROOM_WALK_MAX_X: f32 = 1.55;
+const ROOM_WALK_MIN_Z: f32 = -1.05;
+const ROOM_WALK_MAX_Z: f32 = 1.15;
+
+const CAM_MIN_X: f32 = -1.72;
+const CAM_MAX_X: f32 = 2.02;
+const CAM_MIN_Y: f32 = 0.08;
+const CAM_MAX_Y: f32 = 2.40;
+const CAM_MIN_Z: f32 = -1.42;
+const CAM_MAX_Z: f32 = 2.65;
 
 #[derive(Debug)]
 pub struct GameWorld {
     pub sim: CatSimulation,
-    pub skeleton: SkeletonPlayer,
+    pub skeleton: PoseGraphPlayer,
+    pub visual: CatVisualRenderState,
     pub breed_index: usize,
     pub cat_pos: Vec3,
     pub cat_yaw: f32,
     pub target_pos: Vec3,
     pub walking_override: bool,
     move_speed: f32,
+    yaw_velocity: f32,
+    fur_spring_vel: Vec3,
     pending_bowl_target: Option<Vec3>,
+    pending_food_clip: &'static str,
     eat_drink_timer: f32,
     pub purr_timer: f32,
     petting_active: bool,
+    active_pet_zone: DesktopPetZone,
     manual_pose_timer: f32,
+    telegraph_timer: f32,
+    cursor_gaze_world: Option<Vec3>,
+    cursor_idle_secs: f32,
+    last_vocal_seq: u32,
+    vocal_jaw_timer: f32,
     pub food_fill: f32,
     pub water_fill: f32,
     pub time_of_day: TimeOfDay,
@@ -112,33 +331,45 @@ impl GameWorld {
                 s.room.water_fill.clamp(0.0, 1.0),
             )
         };
+        let start_pos = Vec3::new(0.0, sample_ground_y(0.0, 0.04), 0.04);
 
         let mut world = Self {
             sim,
-            skeleton: SkeletonPlayer::new("Idle_Breathe"),
+            skeleton: PoseGraphPlayer::new("Idle_Breathe"),
+            visual: CatVisualRenderState::default(),
             breed_index: idx,
-            cat_pos: Vec3::new(0.0, 0.011, 0.04),
+            cat_pos: start_pos,
             cat_yaw: 0.25,
-            target_pos: Vec3::new(0.0, 0.011, 0.04),
+            target_pos: start_pos,
             walking_override: false,
             move_speed: 0.0,
+            yaw_velocity: 0.0,
+            fur_spring_vel: Vec3::ZERO,
             pending_bowl_target: None,
+            pending_food_clip: "Eat_Drink",
             eat_drink_timer: 0.0,
             purr_timer: 0.0,
             petting_active: false,
+            active_pet_zone: DesktopPetZone::None,
             manual_pose_timer: 0.0,
+            telegraph_timer: 0.0,
+            cursor_gaze_world: None,
+            cursor_idle_secs: 10.0,
+            last_vocal_seq: 0,
+            vocal_jaw_timer: 0.0,
             food_fill: initial_food,
             water_fill: initial_water,
             time_of_day: TimeOfDay::Morning,
             lamp_on: initial_lamp,
             cam_preset: CameraPreset::HeroThreeQuarter,
             cam_yaw: 0.62,
-            cam_pitch: 0.28,
-            cam_distance: 1.08,
-            cam_target: Vec3::new(0.02, 0.24, 0.03),
+            cam_pitch: 0.24,
+            cam_distance: 1.04,
+            cam_target: start_pos + Vec3::new(0.0, 0.22, 0.0),
             elapsed_secs: 0.0,
             sim_utc_ms: start_ms,
         };
+        world.sync_visual_from_snapshot(1.0 / 60.0);
         world.apply_camera_preset(CameraPreset::HeroThreeQuarter);
         world
     }
@@ -150,14 +381,32 @@ impl GameWorld {
 
     pub fn select_breed(&mut self, index: usize) {
         let clamped = index.min(BREED_SPECS.len() - 1);
+        self.stop_petting_pointer();
         self.breed_index = clamped;
         self.sim.set_breed(breed_from_index(clamped));
+        self.walking_override = false;
+        self.pending_bowl_target = None;
+        self.eat_drink_timer = 0.0;
+        self.purr_timer = 0.0;
+        self.manual_pose_timer = 0.0;
+        self.telegraph_timer = 0.0;
+        self.move_speed = 0.0;
+        self.yaw_velocity = 0.0;
+        self.fur_spring_vel = Vec3::ZERO;
+        self.visual.fur_inertia_world = Vec3::ZERO;
+        let reset_pos = Vec3::new(0.0, sample_ground_y(0.0, 0.04), 0.04);
+        self.cat_pos = reset_pos;
+        self.target_pos = reset_pos;
+        self.cat_yaw = 0.25;
+        self.skeleton.reset("Idle_Breathe");
+        self.sync_visual_from_snapshot(1.0 / 60.0);
     }
 
-    fn stop_petting_pointer(&mut self) {
+    pub fn stop_petting_pointer(&mut self) {
         if self.petting_active {
-            self.sim.set_pointer(0.5, 0.5, 0.0, false, PetZone::None);
+            self.sim.set_pointer(0.0, 0.0, 0.0, false, PetZone::None);
             self.petting_active = false;
+            self.active_pet_zone = DesktopPetZone::None;
         }
         self.purr_timer = 0.0;
     }
@@ -167,14 +416,26 @@ impl GameWorld {
         self.petting_active
     }
 
+    #[must_use]
+    pub fn active_pet_zone(&self) -> DesktopPetZone {
+        self.active_pet_zone
+    }
+
     pub fn serve_food(&mut self) {
+        self.serve_food_kind(FoodKind::Wet);
+    }
+
+    pub fn serve_food_kind(&mut self, kind: FoodKind) {
         self.stop_petting_pointer();
         self.manual_pose_timer = 0.0;
         self.eat_drink_timer = 0.0;
-        self.sim.serve_food(FoodKind::Wet);
+        self.telegraph_timer = 0.0;
+        self.sim.serve_food(kind);
         self.food_fill = 1.0;
-        self.target_pos = Vec3::new(0.35, 0.011, 0.24);
-        self.pending_bowl_target = Some(BOWL_FOOD_WORLD);
+        let standoff = bowl_standoff_pos(FOOD_BOWL_WORLD_POS);
+        self.target_pos = standoff;
+        self.pending_bowl_target = Some(FOOD_BOWL_WORLD_POS);
+        self.pending_food_clip = "Eat_Drink";
         self.walking_override = true;
         self.skeleton.transition_to("Walk", 0.22);
     }
@@ -183,27 +444,160 @@ impl GameWorld {
         self.stop_petting_pointer();
         self.manual_pose_timer = 0.0;
         self.eat_drink_timer = 0.0;
+        self.telegraph_timer = 0.0;
         self.sim.refresh_water();
         self.water_fill = 1.0;
-        self.target_pos = Vec3::new(-0.41, 0.011, 0.26);
-        self.pending_bowl_target = Some(BOWL_WATER_WORLD);
+        let water_pos = self.water_bowl_world_pos();
+        self.target_pos = bowl_standoff_pos(water_pos);
+        self.pending_bowl_target = Some(water_pos);
+        self.pending_food_clip = "Eat_Drink";
         self.walking_override = true;
         self.skeleton.transition_to("Walk", 0.22);
     }
 
+    #[must_use]
+    pub fn water_bowl_world_pos(&self) -> Vec3 {
+        if self.sim.snapshot().room.water_separated {
+            WATER_BOWL_SEPARATED_POS
+        } else {
+            WATER_BOWL_BESIDE_FOOD_POS
+        }
+    }
+
+    pub fn toggle_water_placement(&mut self) {
+        self.sim.toggle_water_placement();
+        self.sync_visual_from_snapshot(1.0 / 60.0);
+    }
+
+    pub fn toggle_bowl_style(&mut self) {
+        self.sim.toggle_bowl_style();
+        self.sync_visual_from_snapshot(1.0 / 60.0);
+    }
+
+    pub fn tidy_tray(&mut self) {
+        self.sim.tidy_tray();
+        self.sync_visual_from_snapshot(1.0 / 60.0);
+    }
+
+    pub fn send_slow_blink(&mut self) {
+        self.sim.slow_blink();
+        self.sync_visual_from_snapshot(1.0 / 60.0);
+    }
+
+    pub fn brush_coat(&mut self) {
+        self.sim.brush_stroke();
+        self.sync_visual_from_snapshot(1.0 / 60.0);
+    }
+
+    pub fn toggle_toy(&mut self) {
+        let active = !self.sim.snapshot().room.toy_active;
+        let (nx, ny) = world_to_room_norm(Vec3::new(0.28, 0.0, 0.36));
+        self.sim
+            .set_toy(active, nx, ny, if active { 0.45 } else { 0.0 });
+        self.sync_visual_from_snapshot(1.0 / 60.0);
+    }
+
     pub fn pet_cat(&mut self) {
+        self.pet_zone_click(DesktopPetZone::Cheek);
+    }
+
+    pub fn pet_zone_click(&mut self, zone: DesktopPetZone) {
+        if zone == DesktopPetZone::None {
+            return;
+        }
         self.manual_pose_timer = 0.0;
         self.eat_drink_timer = 0.0;
         self.pending_bowl_target = None;
         self.target_pos = self.cat_pos;
-        self.sim.brush_stroke();
-        self.sim.slow_blink();
-        self.sim.set_pointer(0.5, 0.5, 0.25, true, PetZone::Cheek);
+        let (nx, ny) = world_to_room_norm(self.cat_pos);
+        if !zone.is_aversive() {
+            self.sim.brush_stroke();
+            self.sim.slow_blink();
+        }
+        self.sim
+            .set_pointer(nx, ny, 0.28, true, zone.to_core_zone());
         self.petting_active = true;
+        self.active_pet_zone = zone;
         self.purr_timer = 3.2;
         self.walking_override = false;
         self.skeleton.set_speed_scale(1.0);
         self.skeleton.transition_to("Happy_Purr", 0.20);
+    }
+
+    pub fn pet_zone_drag(
+        &mut self,
+        zone: DesktopPetZone,
+        ndc_x: f32,
+        ndc_y: f32,
+        aspect: f32,
+        speed: f32,
+    ) {
+        let hit_zone = if zone == DesktopPetZone::None {
+            self.pick_pet_zone(ndc_x, ndc_y, aspect)
+        } else {
+            zone
+        };
+        if hit_zone == DesktopPetZone::None {
+            return;
+        }
+        let world_pt = self
+            .raycast_floor(ndc_x, ndc_y, aspect)
+            .unwrap_or(self.cat_pos);
+        let (nx, ny) = world_to_room_norm(world_pt);
+        self.cursor_gaze_world = Some(world_pt + Vec3::new(0.0, 0.22, 0.0));
+        self.cursor_idle_secs = 0.0;
+        self.manual_pose_timer = 0.0;
+        self.eat_drink_timer = 0.0;
+        self.pending_bowl_target = None;
+        self.target_pos = self.cat_pos;
+        self.walking_override = false;
+        self.active_pet_zone = hit_zone;
+        self.petting_active = true;
+        self.purr_timer = 1.6;
+        self.sim.set_pointer(
+            nx,
+            ny,
+            speed.clamp(0.08, 2.5),
+            true,
+            hit_zone.to_core_zone(),
+        );
+        if !hit_zone.is_aversive() && self.visual.overstim_stage < 4 {
+            self.skeleton.set_speed_scale(1.0);
+            self.skeleton.transition_to("Happy_Purr", 0.20);
+        }
+    }
+
+    pub fn update_cursor_hover(&mut self, ndc_x: f32, ndc_y: f32, aspect: f32, speed: f32) {
+        if let Some(floor_pt) = self.raycast_floor(ndc_x, ndc_y, aspect) {
+            self.cursor_gaze_world = Some(floor_pt + Vec3::new(0.0, 0.16, 0.0));
+            self.cursor_idle_secs = 0.0;
+            let (nx, ny) = world_to_room_norm(floor_pt);
+            if !self.petting_active {
+                self.sim
+                    .set_pointer(nx, ny, speed.clamp(0.0, 2.0), false, PetZone::None);
+            }
+            if self.sim.snapshot().room.toy_active {
+                self.sim.set_toy(true, nx, ny, speed.clamp(0.05, 2.5));
+            }
+        }
+    }
+
+    pub fn call_cat_to(&mut self, world_pos: Vec3) {
+        let clamped_x = world_pos.x.clamp(ROOM_WALK_MIN_X, ROOM_WALK_MAX_X);
+        let clamped_z = world_pos.z.clamp(ROOM_WALK_MIN_Z, ROOM_WALK_MAX_Z);
+        let dest = Vec3::new(clamped_x, sample_ground_y(clamped_x, clamped_z), clamped_z);
+        if dest.distance(self.cat_pos) < 0.06 {
+            return;
+        }
+        self.stop_petting_pointer();
+        self.manual_pose_timer = 0.0;
+        self.eat_drink_timer = 0.0;
+        self.pending_bowl_target = None;
+        self.target_pos = dest;
+        self.cursor_gaze_world = Some(dest + Vec3::new(0.0, 0.12, 0.0));
+        self.cursor_idle_secs = 0.0;
+        self.telegraph_timer = 0.28;
+        self.walking_override = true;
     }
 
     pub fn toggle_sit_or_nap(&mut self) {
@@ -215,8 +609,8 @@ impl GameWorld {
         self.manual_pose_timer = 18.0;
         self.skeleton.set_speed_scale(1.0);
         let next = match self.skeleton.active_clip() {
-            "Sit_Loaf" => "Flop_Melt",
-            "Flop_Melt" => "Idle_Breathe",
+            "Sit_Loaf" | "Loaf_Rest" => "Flop_Melt",
+            "Flop_Melt" | "Sleep_Curl" => "Idle_Breathe",
             _ => "Sit_Loaf",
         };
         self.skeleton.transition_to(next, 0.30);
@@ -285,12 +679,12 @@ impl GameWorld {
     #[must_use]
     pub fn camera_position(&self) -> Vec3 {
         let cp = self.cam_pitch.cos();
-        let offset = Vec3::new(
+        let raw_offset = Vec3::new(
             self.cam_yaw.sin() * cp,
             self.cam_pitch.sin(),
             self.cam_yaw.cos() * cp,
         ) * self.cam_distance;
-        self.cam_target + offset
+        clamp_camera_inside_room(self.cam_target, raw_offset)
     }
 
     #[must_use]
@@ -310,91 +704,139 @@ impl GameWorld {
     pub fn lighting(&self) -> LightingParams {
         let lamp_i = if self.lamp_on {
             match self.time_of_day {
-                TimeOfDay::CozyNight => 2.25,
-                TimeOfDay::GoldenSunset => 0.75,
-                TimeOfDay::Morning => 0.12,
+                TimeOfDay::CozyNight => 2.10,
+                TimeOfDay::GoldenSunset => 0.72,
+                TimeOfDay::Morning => 0.10,
             }
         } else {
             0.0
         };
+        let sunbeam = self.visual.sunbeam_warmth;
         match self.time_of_day {
             TimeOfDay::Morning => LightingParams {
-                sun_dir: Vec3::new(0.62, 0.92, 0.56).normalize(),
-                sun_color: Vec3::new(1.52, 1.42, 1.26),
-                sky_color: Vec3::new(0.64, 0.74, 0.88),
-                ground_color: Vec3::new(0.46, 0.34, 0.24),
-                rim_dir: Vec3::new(-0.72, 0.58, -0.68).normalize(),
-                rim_color: Vec3::new(1.18, 1.00, 0.80),
+                sun_dir: Vec3::new(2.15, 2.05, 1.15).normalize(),
+                sun_color: Vec3::new(2.55, 2.38, 2.10),
+                sky_color: Vec3::new(0.74, 0.84, 0.96),
+                ground_color: Vec3::new(0.44, 0.33, 0.22),
+                rim_dir: Vec3::new(-1.85, 1.35, -1.35).normalize(),
+                rim_color: Vec3::new(0.76, 0.86, 1.00),
                 lamp_pos: Vec3::new(-1.54, 1.26, -1.16),
                 lamp_intensity: lamp_i,
-                exposure: 0.92,
-                sunbeam_strength: 0.65,
-                clear_color: [0.58, 0.53, 0.47, 1.0],
+                exposure: 1.00,
+                sunbeam_strength: sunbeam.max(0.60),
+                clear_color: linear_clear_rgba([0.62, 0.57, 0.52]),
             },
             TimeOfDay::GoldenSunset => LightingParams {
-                sun_dir: Vec3::new(0.86, 0.54, 0.44).normalize(),
-                sun_color: Vec3::new(1.78, 1.10, 0.66),
-                sky_color: Vec3::new(0.58, 0.46, 0.52),
-                ground_color: Vec3::new(0.44, 0.26, 0.17),
-                rim_dir: Vec3::new(-0.65, 0.45, -0.70).normalize(),
-                rim_color: Vec3::new(1.35, 0.86, 0.48),
-                lamp_pos: Vec3::new(-1.54, 1.26, -1.16),
-                lamp_intensity: lamp_i,
-                exposure: 0.90,
-                sunbeam_strength: 0.88,
-                clear_color: [0.42, 0.31, 0.26, 1.0],
-            },
-            TimeOfDay::CozyNight => LightingParams {
-                sun_dir: Vec3::new(0.35, 0.85, 0.55).normalize(),
-                sun_color: Vec3::new(0.42, 0.54, 0.82),
-                sky_color: Vec3::new(0.22, 0.28, 0.44),
-                ground_color: Vec3::new(0.20, 0.15, 0.12),
-                rim_dir: Vec3::new(-0.68, 0.52, -0.58).normalize(),
-                rim_color: Vec3::new(0.95, 0.72, 0.45),
+                sun_dir: Vec3::new(2.85, 1.10, 0.85).normalize(),
+                sun_color: Vec3::new(3.05, 1.78, 0.95),
+                sky_color: Vec3::new(0.48, 0.54, 0.72),
+                ground_color: Vec3::new(0.48, 0.30, 0.18),
+                rim_dir: Vec3::new(-2.10, 1.15, -1.45).normalize(),
+                rim_color: Vec3::new(1.25, 0.92, 0.58),
                 lamp_pos: Vec3::new(-1.54, 1.26, -1.16),
                 lamp_intensity: lamp_i,
                 exposure: 0.96,
-                sunbeam_strength: 0.10,
-                clear_color: [0.12, 0.13, 0.18, 1.0],
+                sunbeam_strength: sunbeam.max(0.85),
+                clear_color: linear_clear_rgba([0.46, 0.35, 0.28]),
             },
+            TimeOfDay::CozyNight => LightingParams {
+                sun_dir: Vec3::new(1.55, 1.65, 1.25).normalize(),
+                sun_color: Vec3::new(1.65, 1.22, 0.76),
+                sky_color: Vec3::new(0.16, 0.22, 0.36),
+                ground_color: Vec3::new(0.22, 0.16, 0.12),
+                rim_dir: Vec3::new(-1.75, 1.50, -1.30).normalize(),
+                rim_color: Vec3::new(0.55, 0.72, 0.98),
+                lamp_pos: Vec3::new(-1.54, 1.26, -1.16),
+                lamp_intensity: lamp_i,
+                exposure: 0.94,
+                sunbeam_strength: 0.0,
+                clear_color: linear_clear_rgba([0.11, 0.13, 0.18]),
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn pose_overlay(&self) -> PoseOverlay {
+        let v = &self.visual;
+        let breath_amp = match v.sleep_stage {
+            SleepStage::LightNrem | SleepStage::DeepRem => 1.38,
+            SleepStage::Drowsy => 1.15,
+            SleepStage::Awake => 1.0 - v.body_tension * 0.25,
+        };
+        PoseOverlay {
+            spine_curve_yaw: v.spine_curve_yaw,
+            spine_bank_roll: v.spine_bank_roll,
+            spine_arch_pitch: v.spine_arch_pitch,
+            eye_yaw: v.eye_yaw,
+            eye_pitch: v.eye_pitch,
+            head_yaw: v.head_yaw,
+            head_pitch: v.head_pitch,
+            head_roll: v.head_roll,
+            ear_left_yaw: v.ear_left_yaw,
+            ear_left_pitch: v.ear_left_pitch,
+            ear_right_yaw: v.ear_right_yaw,
+            ear_right_pitch: v.ear_right_pitch,
+            ear_flatten: v.ear_flatten,
+            eyelid_up_l: v.eyelid_up_l,
+            eyelid_up_r: v.eyelid_up_r,
+            eyelid_lo_l: v.eyelid_lo_l,
+            eyelid_lo_r: v.eyelid_lo_r,
+            tail_elevation: v.tail_elevation,
+            tail_sway: v.tail_sway,
+            tail_curl: v.tail_curl,
+            tail_tuck: v.tail_tuck,
+            breath_phase: v.breathing_phase,
+            breath_amp,
+            jaw_open: v.jaw_open,
+            skin_ripple: v.back_skin_ripple,
+            rem_twitch: v.rem_twitch,
+            ear_scale: v.ear_scale,
+            floor_y: sample_ground_y(self.cat_pos.x, self.cat_pos.z),
+            cat_root_y: self.cat_pos.y,
         }
     }
 
     pub fn tick(&mut self, dt_secs: f32) {
         let dt = dt_secs.clamp(0.001, 0.05);
         self.elapsed_secs += dt;
+        self.cursor_idle_secs = (self.cursor_idle_secs + dt).min(60.0);
         self.sim_utc_ms = self
             .sim_utc_ms
             .saturating_add(crate::num::dt_secs_to_ms(dt).max(1));
         self.sim.tick(dt, self.sim_utc_ms);
 
-        let (snap_anchor, snap_posture) = {
+        let (snap_anchor, snap_posture, snap_action, snap_overstim, snap_time, snap_room) = {
             let snap = self.sim.snapshot();
             self.lamp_on = snap.time.lamp_on;
             self.food_fill = snap.room.food_fill.clamp(0.0, 1.0);
             self.water_fill = snap.room.water_fill.clamp(0.0, 1.0);
-            (snap.cat.anchor, snap.cat.posture)
+            (
+                snap.cat.anchor,
+                snap.cat.posture,
+                snap.cat.action,
+                snap.cat.overstim_stage,
+                snap.time,
+                snap.room,
+            )
         };
 
+        if snap_overstim >= 5 && self.petting_active {
+            self.stop_petting_pointer();
+        }
         if self.purr_timer > 0.0 {
             self.purr_timer = (self.purr_timer - dt).max(0.0);
             if self.purr_timer <= 0.0 {
                 self.stop_petting_pointer();
-                if self.skeleton.active_clip() == "Happy_Purr" {
-                    self.skeleton.set_speed_scale(1.0);
-                    self.skeleton.transition_to("Idle_Breathe", 0.35);
-                }
             }
         }
         if self.eat_drink_timer > 0.0 {
             self.eat_drink_timer = (self.eat_drink_timer - dt).max(0.0);
-            if self.eat_drink_timer <= 0.0 && self.skeleton.active_clip() == "Eat_Drink" {
-                self.skeleton.set_speed_scale(1.0);
-                self.skeleton.transition_to("Idle_Breathe", 0.38);
-            }
         }
         if self.manual_pose_timer > 0.0 {
             self.manual_pose_timer = (self.manual_pose_timer - dt).max(0.0);
+        }
+        if self.telegraph_timer > 0.0 {
+            self.telegraph_timer = (self.telegraph_timer - dt).max(0.0);
         }
 
         if !self.walking_override {
@@ -405,53 +847,100 @@ impl GameWorld {
             && self.purr_timer <= 0.0
             && self.manual_pose_timer <= 0.0
         {
-            let desired = anchor_to_world_pos(snap_anchor);
-            if desired.distance(self.target_pos) > 0.18 {
+            let desired = anchor_to_world_pos(snap_anchor, &snap_time, &snap_room);
+            if desired.distance(self.target_pos) > 0.08 {
                 self.target_pos = desired;
             }
         }
 
-        self.update_locomotion(dt, snap_posture);
-        self.skeleton.advance(dt);
-
-        if self.cam_preset == CameraPreset::HeroThreeQuarter {
-            let goal = self.cat_pos + Vec3::new(0.0, 0.22, 0.0);
-            self.cam_target = self.cam_target.lerp(goal, (dt * 4.0).min(1.0));
+        let prev_pos = self.cat_pos;
+        let prev_yaw = self.cat_yaw;
+        let desired_clip = self.update_locomotion(dt, snap_posture, snap_action);
+        if let Some((clip_name, fade_secs, loop_mode, speed_scale)) = desired_clip {
+            self.skeleton.set_speed_scale(speed_scale);
+            self.skeleton
+                .transition_to_ex(clip_name, fade_secs, loop_mode);
         }
+
+        let vel_world = (self.cat_pos - prev_pos) / dt;
+        self.yaw_velocity = wrap_angle(self.cat_yaw - prev_yaw) / dt;
+        self.step_fur_inertia_spring(vel_world, dt);
+        self.sync_visual_from_snapshot(dt);
+        self.skeleton.advance(dt);
+        self.update_camera_follow(dt);
     }
 
-    fn update_locomotion(&mut self, dt: f32, snap_posture: PostureState) {
+    fn update_locomotion(
+        &mut self,
+        dt: f32,
+        snap_posture: PostureState,
+        snap_action: ActionClip,
+    ) -> Option<(&'static str, f32, LoopMode, f32)> {
+        let breed_walk_spd = self.current_breed().walk_speed;
         let delta = Vec3::new(
             self.target_pos.x - self.cat_pos.x,
             0.0,
             self.target_pos.z - self.cat_pos.z,
         );
         let dist = delta.length();
+
         if dist > 0.045 {
+            if self.telegraph_timer > 0.0 {
+                let desired_yaw = delta.x.atan2(delta.z);
+                let ang_err = wrap_angle(desired_yaw - self.cat_yaw);
+                self.visual.spine_curve_yaw = (ang_err * 0.35).clamp(-0.45, 0.45);
+                return Some(("Idle_Breathe", 0.25, LoopMode::Loop, 1.0));
+            }
             let desired_yaw = delta.x.atan2(delta.z);
             let ang_err = wrap_angle(desired_yaw - self.cat_yaw);
-            let turn_step = ang_err.signum() * ang_err.abs().min(2.5 * dt);
+            let max_turn_rate = 3.8_f32;
+            let turn_step = ang_err.signum() * ang_err.abs().min(max_turn_rate * dt);
             self.cat_yaw = wrap_angle(self.cat_yaw + turn_step);
 
-            let align = ang_err.cos().max(0.0).powf(2.2);
-            let arrive_factor = (dist / 0.22).clamp(0.28, 1.0);
-            let desired_speed = NATURAL_WALK_SPEED * 1.05 * align * arrive_factor;
-            self.move_speed += (desired_speed - self.move_speed) * (dt * 6.0).min(1.0);
+            let sharp_turn = ang_err.abs() > 1.35;
+            let align = ang_err.cos().max(0.55);
+            let arrive_factor = (dist / 0.20).clamp(0.40, 1.0);
+            let desired_speed = breed_walk_spd * 1.12 * align * arrive_factor;
+            self.move_speed += (desired_speed - self.move_speed) * (dt * 11.0).min(1.0);
 
             let step = (self.move_speed * dt).min(dist);
-            self.cat_pos.x += self.cat_yaw.sin() * step;
-            self.cat_pos.z += self.cat_yaw.cos() * step;
+            self.cat_pos.x = (self.cat_pos.x + self.cat_yaw.sin() * step)
+                .clamp(ROOM_WALK_MIN_X, ROOM_WALK_MAX_X);
+            self.cat_pos.z = (self.cat_pos.z + self.cat_yaw.cos() * step)
+                .clamp(ROOM_WALK_MIN_Z, ROOM_WALK_MAX_Z);
+            self.cat_pos.y = sample_ground_y(self.cat_pos.x, self.cat_pos.z);
 
-            self.skeleton.transition_to("Walk", 0.22);
-            let pivot_min = if ang_err.abs() > 0.35 { 0.68 } else { 0.42 };
-            let speed_scale = (self.move_speed / NATURAL_WALK_SPEED)
-                .max(pivot_min)
-                .clamp(0.42, 1.85);
-            self.skeleton.set_speed_scale(speed_scale);
-            return;
+            let target_curve = (ang_err * 0.55).clamp(-0.65, 0.65);
+            self.visual.spine_curve_yaw +=
+                (target_curve - self.visual.spine_curve_yaw) * (dt * 8.0).min(1.0);
+            let target_bank =
+                (-ang_err.clamp(-1.0, 1.0) * 0.14 * (self.move_speed / breed_walk_spd))
+                    .clamp(-0.18, 0.18);
+            self.visual.spine_bank_roll +=
+                (target_bank - self.visual.spine_bank_roll) * (dt * 8.0).min(1.0);
+
+            let speed_scale = (self.move_speed / breed_walk_spd).clamp(0.34, 1.85);
+            if sharp_turn && self.move_speed < breed_walk_spd * 0.45 {
+                let turn_clip = if ang_err >= 0.0 {
+                    "Turn_Left_90"
+                } else {
+                    "Turn_Right_90"
+                };
+                return Some((turn_clip, 0.18, LoopMode::Loop, speed_scale.max(0.55)));
+            }
+            let clip_name = if self.walking_override && self.pending_bowl_target.is_some() {
+                "Walk"
+            } else {
+                self.current_breed().walk_clip
+            };
+            return Some((clip_name, 0.22, LoopMode::Loop, speed_scale));
         }
 
         self.move_speed += (0.0 - self.move_speed) * (dt * 10.0).min(1.0);
+        self.cat_pos.y = sample_ground_y(self.cat_pos.x, self.cat_pos.z);
+        self.visual.spine_curve_yaw *= (1.0 - dt * 6.0).max(0.0);
+        self.visual.spine_bank_roll *= (1.0 - dt * 6.0).max(0.0);
+
         if let Some(bowl_pos) = self.pending_bowl_target {
             let b_delta = Vec3::new(
                 bowl_pos.x - self.cat_pos.x,
@@ -461,51 +950,321 @@ impl GameWorld {
             let bowl_yaw = b_delta.x.atan2(b_delta.z);
             let b_err = wrap_angle(bowl_yaw - self.cat_yaw);
             if b_err.abs() > 0.08 {
-                self.cat_yaw =
-                    wrap_angle(self.cat_yaw + b_err.signum() * b_err.abs().min(3.0 * dt));
-                self.skeleton.transition_to("Walk", 0.22);
-                self.skeleton.set_speed_scale(0.60);
-            } else {
-                self.pending_bowl_target = None;
-                self.walking_override = false;
-                self.eat_drink_timer = 5.5;
-                self.skeleton.set_speed_scale(1.0);
-                self.skeleton.transition_to("Eat_Drink", 0.34);
+                let step = b_err.signum() * b_err.abs().min(3.4 * dt);
+                self.cat_yaw = wrap_angle(self.cat_yaw + step);
+                self.visual.spine_curve_yaw = (b_err * 0.45).clamp(-0.5, 0.5);
+                let turn_clip = if b_err >= 0.0 {
+                    "Turn_Left_90"
+                } else {
+                    "Turn_Right_90"
+                };
+                return Some((turn_clip, 0.18, LoopMode::Loop, 0.85));
             }
-        } else if self.eat_drink_timer > 0.0 {
-            self.skeleton.set_speed_scale(1.0);
-            self.skeleton.transition_to("Eat_Drink", 0.30);
-        } else if self.walking_override {
+            self.pending_bowl_target = None;
             self.walking_override = false;
-            self.skeleton.set_speed_scale(1.0);
-            self.skeleton.transition_to("Idle_Breathe", 0.30);
-        } else if self.purr_timer <= 0.0 && self.manual_pose_timer <= 0.0 {
-            let desired_clip = match snap_posture {
-                PostureState::CurledBall | PostureState::SideSprawl | PostureState::BellyUp => {
-                    "Flop_Melt"
-                }
-                PostureState::Sit | PostureState::Loaf => "Sit_Loaf",
-                _ => "Idle_Breathe",
+            self.eat_drink_timer = 6.0;
+            return Some((self.pending_food_clip, 0.30, LoopMode::Loop, 1.0));
+        }
+
+        if self.eat_drink_timer > 0.0 {
+            return Some((self.pending_food_clip, 0.28, LoopMode::Loop, 1.0));
+        }
+        if self.purr_timer > 0.0 {
+            return Some(("Happy_Purr", 0.20, LoopMode::Loop, 1.0));
+        }
+        if self.manual_pose_timer > 0.0 {
+            return None;
+        }
+        if self.walking_override {
+            self.walking_override = false;
+            self.manual_pose_timer = 10.0;
+            return Some(("Idle_Breathe", 0.28, LoopMode::Loop, 1.0));
+        }
+
+        let (clip, mode) = clip_for_posture_and_action(snap_posture, snap_action);
+        Some((clip, 0.32, mode, 1.0))
+    }
+
+    fn step_fur_inertia_spring(&mut self, vel_world: Vec3, dt: f32) {
+        let breed = self.current_breed();
+        let plush = ((breed.fur_scale - 0.75) / 0.65).clamp(0.0, 1.0);
+        let k_spring = 130.0 - 72.0 * plush;
+        let c_damp = 20.0 - 9.2 * plush;
+        let fwd = Vec3::new(self.cat_yaw.sin(), 0.0, self.cat_yaw.cos());
+        let right = Vec3::new(self.cat_yaw.cos(), 0.0, -self.cat_yaw.sin());
+        let turn_lag = right * (self.yaw_velocity * 0.16) - fwd * (self.yaw_velocity.abs() * 0.04);
+        let target = (-vel_world * 0.22 + turn_lag).clamp_length_max(0.42);
+        let disp = self.visual.fur_inertia_world;
+        let accel = (target - disp) * k_spring - self.fur_spring_vel * c_damp;
+        self.fur_spring_vel = (self.fur_spring_vel + accel * dt).clamp_length_max(4.0);
+        self.visual.fur_inertia_world = (disp + self.fur_spring_vel * dt).clamp_length_max(0.45);
+    }
+
+    fn sync_visual_from_snapshot(&mut self, dt: f32) {
+        let snap = self.sim.snapshot();
+        if snap.audio.vocal_seq > self.last_vocal_seq && snap.audio.vocal_event != VocalKind::None {
+            self.last_vocal_seq = snap.audio.vocal_seq;
+            self.vocal_jaw_timer = match snap.audio.vocal_event {
+                VocalKind::YawnSqueak => 0.85,
+                VocalKind::MeowDemand => 0.55,
+                _ => 0.35,
             };
-            self.skeleton.set_speed_scale(1.0);
-            if self.skeleton.active_clip() != desired_clip {
-                self.skeleton.transition_to(desired_clip, 0.32);
+        }
+        self.vocal_jaw_timer = (self.vocal_jaw_timer - dt).max(0.0);
+
+        let target_pupil = snap.cat.pupil_dilation.clamp(0.08, 0.96);
+        let tau = if target_pupil < self.visual.pupil_dilation {
+            0.32
+        } else {
+            1.05
+        };
+        let p_alpha = 1.0 - (-dt / tau).exp();
+        self.visual.pupil_dilation += (target_pupil - self.visual.pupil_dilation) * p_alpha;
+
+        self.sync_gaze_and_lids(dt);
+        self.sync_ears_tail_and_room(dt);
+    }
+
+    fn sync_gaze_and_lids(&mut self, dt: f32) {
+        let cat = &self.sim.snapshot().cat;
+        let mut desired_yaw = (cat.gaze_x - 0.5) * 1.45;
+        let mut desired_pitch = (cat.gaze_y - 0.5) * 0.72;
+        if self.cursor_idle_secs < 4.5
+            && let Some(target_w) = self.cursor_gaze_world
+        {
+            let head_w = self.cat_pos + Vec3::new(0.0, 0.32, 0.0);
+            let to_t = target_w - head_w;
+            let horiz = to_t.x.hypot(to_t.z).max(0.05);
+            let world_yaw = to_t.x.atan2(to_t.z);
+            desired_yaw = wrap_angle(world_yaw - self.cat_yaw).clamp(-1.05, 1.05);
+            desired_pitch = (-to_t.y.atan2(horiz)).clamp(-0.55, 0.45);
+        }
+
+        let aim_scale = match cat.sleep_stage {
+            SleepStage::DeepRem => 0.0,
+            SleepStage::LightNrem => 0.10,
+            SleepStage::Drowsy => 0.45,
+            SleepStage::Awake => {
+                if self.eat_drink_timer > 0.0 {
+                    0.22
+                } else {
+                    1.0
+                }
             }
+        };
+        let eye_rate = (dt * 22.0).min(1.0);
+        let head_rate = (dt * 9.0).min(1.0);
+        let target_head_y = desired_yaw * aim_scale * 0.72;
+        let target_head_p = desired_pitch * aim_scale * 0.68;
+        self.visual.head_yaw += (target_head_y - self.visual.head_yaw) * head_rate;
+        self.visual.head_pitch += (target_head_p - self.visual.head_pitch) * head_rate;
+        let target_eye_y = (desired_yaw * aim_scale - self.visual.head_yaw).clamp(-0.34, 0.34);
+        let target_eye_p = (desired_pitch * aim_scale - self.visual.head_pitch).clamp(-0.24, 0.24);
+        self.visual.eye_yaw += (target_eye_y - self.visual.eye_yaw) * eye_rate;
+        self.visual.eye_pitch += (target_eye_p - self.visual.eye_pitch) * eye_rate;
+
+        let pet_roll = match self.active_pet_zone {
+            DesktopPetZone::Cheek if self.petting_active => 0.16,
+            DesktopPetZone::Chin if self.petting_active => -0.08,
+            _ => (desired_yaw * 0.12 * aim_scale).clamp(-0.18, 0.18),
+        };
+        self.visual.head_roll += (pet_roll - self.visual.head_roll) * (dt * 6.0).min(1.0);
+
+        let down_droop = (self.visual.head_pitch.max(0.0) * 0.30).clamp(0.0, 0.22);
+        let effective_open = (cat.eyelid_open - down_droop).clamp(0.0, 1.0);
+        let closed = 1.0 - effective_open;
+        self.visual.eyelid_open = effective_open;
+        self.visual.eyelid_up_l = -1.18 * closed;
+        self.visual.eyelid_up_r = -1.18 * closed;
+        self.visual.eyelid_lo_l = 0.36 * closed;
+        self.visual.eyelid_lo_r = 0.36 * closed;
+        self.visual.blink_mode = cat.blink_mode;
+    }
+
+    fn sync_ears_tail_and_room(&mut self, dt: f32) {
+        let snap = self.sim.snapshot();
+        let cat = &snap.cat;
+        let time = &snap.time;
+        let room = &snap.room;
+
+        self.visual.ear_left_yaw = cat.ear_left_angle * 0.48;
+        self.visual.ear_right_yaw = cat.ear_right_angle * 0.48;
+        self.visual.ear_left_pitch = -cat.ear_flatten * 0.25;
+        self.visual.ear_right_pitch = -cat.ear_flatten * 0.25;
+        let aversive_flat = if self.petting_active && self.active_pet_zone.is_aversive() {
+            0.45
+        } else {
+            0.0
+        };
+        self.visual.ear_flatten = cat.ear_flatten.max(aversive_flat).clamp(0.0, 1.0);
+
+        self.visual.tail_elevation = cat.tail_elevation;
+        self.visual.tail_sway = cat.tail_sway;
+        self.visual.tail_curl = cat.tail_curl;
+        self.visual.tail_tuck =
+            if cat.intention == IntentionKind::Retreat || cat.overstim_stage >= 4 {
+                0.70
+            } else {
+                0.0
+            };
+        self.visual.tail_puff = cat.tail_puff;
+
+        self.visual.breathing_phase = cat.breathing_phase;
+        self.visual.breathing_bpm = cat.breathing_bpm;
+        let chew_jaw = if self.eat_drink_timer > 0.0
+            || matches!(
+                cat.action,
+                ActionClip::ChewDry | ActionClip::LickWet | ActionClip::LapWater
+            ) {
+            ((self.elapsed_secs * 9.5).sin() * 0.5 + 0.5) * 0.38
+        } else {
+            0.0
+        };
+        self.visual.jaw_open = chew_jaw.max((self.vocal_jaw_timer * 2.2).clamp(0.0, 0.85));
+
+        let arch_target = match (cat.posture, self.active_pet_zone, self.petting_active) {
+            (_, DesktopPetZone::TailBase, true) => 0.24,
+            (PostureState::CrouchStalk, _, _) => -0.22,
+            (PostureState::StretchBow, _, _) => -0.32,
+            _ if cat.overstim_stage >= 3 => 0.18,
+            _ => 0.0,
+        };
+        self.visual.spine_arch_pitch +=
+            (arch_target - self.visual.spine_arch_pitch) * (dt * 6.0).min(1.0);
+
+        self.visual.gaze_x = cat.gaze_x;
+        self.visual.gaze_y = cat.gaze_y;
+        self.visual.rem_twitch = cat.rem_twitch;
+        self.visual.back_skin_ripple = cat.back_skin_ripple;
+        self.visual.whisker_spread = cat.whisker_spread;
+        self.visual.coat_gloss = cat.coat_gloss;
+        self.visual.body_tension = cat.body_tension;
+        self.visual.overstim_stage = cat.overstim_stage;
+        self.visual.ear_scale = snap.breed.ear_scale;
+        self.visual.posture = cat.posture;
+        self.visual.sleep_stage = cat.sleep_stage;
+        self.visual.action = cat.action;
+        self.visual.intention = cat.intention;
+
+        let target_wetness = if matches!(cat.action, ActionClip::LapWater | ActionClip::GroomFace)
+            || self.eat_drink_timer > 0.0
+        {
+            0.94
+        } else if cat.sleep_stage != SleepStage::Awake {
+            0.46
+        } else {
+            0.74
+        };
+        self.visual.nose_wetness +=
+            (target_wetness - self.visual.nose_wetness) * (dt * 1.5).min(1.0);
+
+        let beam_c = room_norm_to_world(time.sunbeam_x, time.sunbeam_y);
+        self.visual.sunbeam_world_rect = [
+            beam_c.x,
+            beam_c.z,
+            (time.sunbeam_w * 2.2).clamp(0.32, 0.85),
+            (time.sunbeam_h * 2.4).clamp(0.26, 0.72),
+        ];
+        self.visual.sunbeam_warmth = time.sunbeam_warmth;
+        self.visual.ambient_lux = time.ambient_lux;
+        self.visual.target_fps = time.target_fps.max(15);
+        self.visual.days_together = time.days_together;
+
+        self.visual.room = *room;
+        self.visual.toy_world_pos = if room.toy_active {
+            room_norm_to_world(room.toy_x, room.toy_y)
+        } else {
+            Vec3::new(0.0, -2.0, 0.0)
+        };
+        snap.recap
+            .status_line
+            .clone_into(&mut self.visual.status_line);
+        snap.recap
+            .warning_cue
+            .clone_into(&mut self.visual.warning_cue);
+    }
+
+    fn update_camera_follow(&mut self, dt: f32) {
+        let rate = (dt * 4.5).min(1.0);
+        match self.cam_preset {
+            CameraPreset::HeroThreeQuarter => {
+                let goal = self.cat_pos + Vec3::new(0.0, 0.22, 0.0);
+                self.cam_target = self.cam_target.lerp(goal, rate);
+            }
+            CameraPreset::FaceCloseUp => {
+                let fwd = Vec3::new(self.cat_yaw.sin(), 0.0, self.cat_yaw.cos());
+                let goal = self.cat_pos + fwd * 0.16 + Vec3::new(0.0, 0.33, 0.0);
+                self.cam_target = self.cam_target.lerp(goal, rate);
+            }
+            CameraPreset::FullRoom => {}
         }
     }
 
     #[must_use]
+    pub fn raycast_floor(&self, ndc_x: f32, ndc_y: f32, aspect: f32) -> Option<Vec3> {
+        let (near, ray_dir) = self.camera_ray(ndc_x, ndc_y, aspect);
+        if ray_dir.y >= -1e-4 {
+            return None;
+        }
+        let t = (0.008 - near.y) / ray_dir.y;
+        if t <= 0.0 || t > 14.0 {
+            return None;
+        }
+        let hit = near + ray_dir * t;
+        let cx = hit.x.clamp(ROOM_WALK_MIN_X, ROOM_WALK_MAX_X);
+        let cz = hit.z.clamp(ROOM_WALK_MIN_Z, ROOM_WALK_MAX_Z);
+        Some(Vec3::new(cx, sample_ground_y(cx, cz), cz))
+    }
+
+    #[must_use]
+    pub fn pick_pet_zone(&self, ndc_x: f32, ndc_y: f32, aspect: f32) -> DesktopPetZone {
+        let (near, ray_dir) = self.camera_ray(ndc_x, ndc_y, aspect);
+        let inv_model = self.cat_model_matrix().inverse();
+        let local_orig = inv_model.transform_point3(near);
+        let local_dir = inv_model.transform_vector3(ray_dir).normalize_or_zero();
+
+        let zones: [(DesktopPetZone, Vec3, f32); 12] = [
+            (DesktopPetZone::Ears, Vec3::new(-0.055, 0.38, 0.15), 0.055),
+            (DesktopPetZone::Ears, Vec3::new(0.055, 0.38, 0.15), 0.055),
+            (DesktopPetZone::Forehead, Vec3::new(0.0, 0.34, 0.20), 0.068),
+            (DesktopPetZone::Chin, Vec3::new(0.0, 0.23, 0.22), 0.058),
+            (DesktopPetZone::Cheek, Vec3::new(-0.065, 0.28, 0.19), 0.062),
+            (DesktopPetZone::Cheek, Vec3::new(0.065, 0.28, 0.19), 0.062),
+            (DesktopPetZone::NeckChest, Vec3::new(0.0, 0.22, 0.11), 0.095),
+            (DesktopPetZone::Back, Vec3::new(0.0, 0.26, -0.02), 0.115),
+            (DesktopPetZone::Belly, Vec3::new(0.0, 0.14, -0.01), 0.105),
+            (DesktopPetZone::TailBase, Vec3::new(0.0, 0.23, -0.17), 0.085),
+            (
+                DesktopPetZone::TailShaft,
+                Vec3::new(0.0, 0.26, -0.29),
+                0.095,
+            ),
+            (DesktopPetZone::Paws, Vec3::new(0.0, 0.05, 0.02), 0.115),
+        ];
+
+        let mut best_t = f32::INFINITY;
+        let mut best_zone = DesktopPetZone::None;
+        for (zone, center, radius) in zones {
+            if let Some(t) = ray_sphere_hit(local_orig, local_dir, center, radius)
+                && t < best_t
+            {
+                best_t = t;
+                best_zone = zone;
+            }
+        }
+        best_zone
+    }
+
+    #[must_use]
     pub fn hit_test_cat(&self, ndc_x: f32, ndc_y: f32, aspect: f32) -> bool {
+        self.pick_pet_zone(ndc_x, ndc_y, aspect) != DesktopPetZone::None
+    }
+
+    fn camera_ray(&self, ndc_x: f32, ndc_y: f32, aspect: f32) -> (Vec3, Vec3) {
         let inv_vp = self.view_proj(aspect).inverse();
         let near = inv_vp.project_point3(Vec3::new(ndc_x, ndc_y, 0.0));
         let far = inv_vp.project_point3(Vec3::new(ndc_x, ndc_y, 1.0));
-        let ray_dir = (far - near).normalize_or_zero();
-        let sphere_center = self.cat_pos + Vec3::new(0.0, 0.22, 0.0);
-        let oc = near - sphere_center;
-        let b = oc.dot(ray_dir);
-        let c = oc.dot(oc) - 0.26 * 0.26;
-        let disc = b * b - c;
-        disc >= 0.0 && (-b + disc.sqrt()) >= 0.0
+        (near, (far - near).normalize_or_zero())
     }
 
     #[must_use]
@@ -517,13 +1276,121 @@ impl GameWorld {
             1.0 - snap.drives.hunger,
         ))) * 100
             / 255;
+        let water_pct = u64_to_u32_lo(u64::from(crate::num::unit_f32_to_u8(
+            1.0 - snap.drives.thirst,
+        ))) * 100
+            / 255;
+        let cue = if self.visual.warning_cue.is_empty() {
+            self.visual.status_line.as_str()
+        } else {
+            self.visual.warning_cue.as_str()
+        };
         format!(
-            "Sunbeam Cats 3D | {} | {} | Fed {}% | Trust {}% | [1-9] Cat [F] Feed [W] Water [P] Pet [S] Pose [T] Time [C] Cam",
+            "Sunbeam Cats 3D | {} | {} | {} | Fed {}% | Water {}% | Trust {}% | [1-9] Cat [F/K/E] Food [W] Water [P/Drag] Pet [B] Brush [G] Blink [Y] Toy [S] Pose [T] Time [C] Cam",
             self.current_breed().display_name,
             self.time_of_day.label(),
+            cue,
             food_pct,
+            water_pct,
             trust_pct
         )
+    }
+}
+
+fn ray_sphere_hit(orig: Vec3, dir: Vec3, center: Vec3, radius: f32) -> Option<f32> {
+    let oc = orig - center;
+    let b = oc.dot(dir);
+    let c = oc.dot(oc) - radius * radius;
+    let disc = b * b - c;
+    if disc < 0.0 {
+        return None;
+    }
+    let sqrt_d = disc.sqrt();
+    let t_near = -b - sqrt_d;
+    let t_far = -b + sqrt_d;
+    if t_near >= 0.0 {
+        Some(t_near)
+    } else if t_far >= 0.0 {
+        Some(t_far)
+    } else {
+        None
+    }
+}
+
+fn clamp_camera_inside_room(target: Vec3, offset: Vec3) -> Vec3 {
+    let mut t_max = 1.0_f32;
+    let axes = [
+        (target.x, offset.x, CAM_MIN_X, CAM_MAX_X),
+        (target.y, offset.y, CAM_MIN_Y, CAM_MAX_Y),
+        (target.z, offset.z, CAM_MIN_Z, CAM_MAX_Z),
+    ];
+    for (origin, delta, min_b, max_b) in axes {
+        if delta > 1e-5 {
+            let t = (max_b - origin) / delta;
+            if t >= 0.0 {
+                t_max = t_max.min(t);
+            }
+        } else if delta < -1e-5 {
+            let t = (min_b - origin) / delta;
+            if t >= 0.0 {
+                t_max = t_max.min(t);
+            }
+        }
+    }
+    let clamped_eye = target + offset * t_max.clamp(0.15, 1.0);
+    Vec3::new(
+        clamped_eye.x.clamp(CAM_MIN_X, CAM_MAX_X),
+        clamped_eye.y.clamp(CAM_MIN_Y, CAM_MAX_Y),
+        clamped_eye.z.clamp(CAM_MIN_Z, CAM_MAX_Z),
+    )
+}
+
+fn linear_clear_rgba(srgb: [f32; 3]) -> [f64; 4] {
+    [
+        f64::from(srgb_to_linear_f32(srgb[0])),
+        f64::from(srgb_to_linear_f32(srgb[1])),
+        f64::from(srgb_to_linear_f32(srgb[2])),
+        1.0,
+    ]
+}
+
+fn bowl_standoff_pos(bowl_pos: Vec3) -> Vec3 {
+    let dir_to_center = Vec3::new(-bowl_pos.x, 0.0, 0.04 - bowl_pos.z).normalize_or_zero();
+    let standoff = bowl_pos + dir_to_center * 0.24;
+    Vec3::new(
+        standoff.x,
+        sample_ground_y(standoff.x, standoff.z),
+        standoff.z,
+    )
+}
+
+fn clip_for_posture_and_action(
+    posture: PostureState,
+    action: ActionClip,
+) -> (&'static str, LoopMode) {
+    match action {
+        ActionClip::ChewDry | ActionClip::LickWet | ActionClip::Sniff => {
+            return ("Eat_Kibble", LoopMode::Loop);
+        }
+        ActionClip::LapWater | ActionClip::PawTapWater => {
+            return ("Drink_Lap", LoopMode::Loop);
+        }
+        ActionClip::GroomFace => return ("Groom_Face", LoopMode::Loop),
+        ActionClip::StretchWake => return ("Wake_Stretch", LoopMode::OnceHoldLast),
+        ActionClip::BatToy => return ("Play_Pounce", LoopMode::Loop),
+        ActionClip::Knead | ActionClip::HeadBunt => return ("Happy_Purr", LoopMode::Loop),
+        ActionClip::None | ActionClip::PawBury | ActionClip::GentlePawPush => {}
+    }
+    match posture {
+        PostureState::CurledBall | PostureState::SideSprawl | PostureState::BellyUp => {
+            ("Flop_Melt", LoopMode::Loop)
+        }
+        PostureState::Sit => ("Sit_Alert", LoopMode::Loop),
+        PostureState::Loaf => ("Sit_Loaf", LoopMode::Loop),
+        PostureState::CrouchEat => ("Eat_Drink", LoopMode::Loop),
+        PostureState::StretchBow => ("Wake_Stretch", LoopMode::OnceHoldLast),
+        PostureState::CrouchStalk => ("Play_Pounce", LoopMode::Loop),
+        PostureState::Stand | PostureState::ScratchUpright => ("Idle_Breathe", LoopMode::Loop),
     }
 }
 
@@ -537,24 +1404,52 @@ fn wrap_angle(mut a: f32) -> f32 {
     a
 }
 
-fn breed_from_index(idx: usize) -> BreedArchetypeId {
+#[must_use]
+pub fn breed_from_index(idx: usize) -> BreedArchetypeId {
     let core_idx = BREED_SPECS.get(idx).map_or(0, |b| b.core_breed_idx);
     match core_idx {
-        1 => BreedArchetypeId::OrangeMackerelTabby,
-        2 => BreedArchetypeId::BritishShorthair,
-        _ => BreedArchetypeId::Siamese,
+        0 => BreedArchetypeId::Siamese,
+        1 | 2 => BreedArchetypeId::BritishShorthair,
+        3 => BreedArchetypeId::OrangeMackerelTabby,
+        4 => BreedArchetypeId::Calico,
+        5 => BreedArchetypeId::ClassicBrownTabby,
+        6 => BreedArchetypeId::Tuxedo,
+        7 => BreedArchetypeId::RussianBlue,
+        _ => BreedArchetypeId::SolidBlack,
     }
 }
 
-fn anchor_to_world_pos(anchor: RoomAnchorId) -> Vec3 {
+fn anchor_to_world_pos(anchor: RoomAnchorId, time: &TimeSnapshot, room: &RoomSnapshot) -> Vec3 {
     match anchor {
-        RoomAnchorId::SunbeamRug | RoomAnchorId::RoomCenter => Vec3::new(0.0, 0.011, 0.04),
-        RoomAnchorId::FoodMat => Vec3::new(0.38, 0.011, 0.28),
-        RoomAnchorId::WaterStation => Vec3::new(-0.44, 0.011, 0.28),
-        RoomAnchorId::Armchair => Vec3::new(-0.72, 0.011, -0.45),
-        RoomAnchorId::WindowPerch => Vec3::new(-0.15, 0.011, -0.82),
-        RoomAnchorId::ScratchPost => Vec3::new(0.68, 0.011, -0.58),
-        RoomAnchorId::CardboardBox => Vec3::new(0.45, 0.011, -0.25),
-        RoomAnchorId::TidyCorner => Vec3::new(-0.85, 0.011, -0.15),
+        RoomAnchorId::SunbeamRug => {
+            if time.sunbeam_warmth > 0.20 {
+                room_norm_to_world(time.sunbeam_x, time.sunbeam_y)
+            } else {
+                Vec3::new(-0.08, sample_ground_y(-0.08, 0.06), 0.06)
+            }
+        }
+        RoomAnchorId::RoomCenter => Vec3::new(0.0, sample_ground_y(0.0, 0.04), 0.04),
+        RoomAnchorId::FoodMat => bowl_standoff_pos(FOOD_BOWL_WORLD_POS),
+        RoomAnchorId::WaterStation => {
+            let water_pos = if room.water_separated {
+                WATER_BOWL_SEPARATED_POS
+            } else {
+                WATER_BOWL_BESIDE_FOOD_POS
+            };
+            bowl_standoff_pos(water_pos)
+        }
+        RoomAnchorId::Armchair => Vec3::new(-0.68, sample_ground_y(-0.68, -0.45), -0.45),
+        RoomAnchorId::WindowPerch => Vec3::new(-0.15, sample_ground_y(-0.15, -0.92), -0.92),
+        RoomAnchorId::ScratchPost => Vec3::new(0.62, sample_ground_y(0.62, -0.62), -0.62),
+        RoomAnchorId::CardboardBox => Vec3::new(
+            CARDBOARD_BOX_WORLD_POS.x - 0.28,
+            sample_ground_y(CARDBOARD_BOX_WORLD_POS.x - 0.28, CARDBOARD_BOX_WORLD_POS.z),
+            CARDBOARD_BOX_WORLD_POS.z,
+        ),
+        RoomAnchorId::TidyCorner => Vec3::new(
+            LITTER_TRAY_WORLD_POS.x - 0.28,
+            sample_ground_y(LITTER_TRAY_WORLD_POS.x - 0.28, LITTER_TRAY_WORLD_POS.z),
+            LITTER_TRAY_WORLD_POS.z,
+        ),
     }
 }

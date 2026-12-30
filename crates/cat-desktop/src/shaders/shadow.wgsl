@@ -18,9 +18,11 @@ struct SkinnedVertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
-    @location(3) fur_attr: vec3<f32>,
-    @location(4) joints: vec4<u32>,
-    @location(5) weights: vec4<f32>,
+    @location(3) uv1: vec2<f32>,
+    @location(4) fur_attr: vec3<f32>,
+    @location(5) card_zone: vec3<f32>,
+    @location(6) joints: vec4<u32>,
+    @location(7) weights: vec4<f32>,
 };
 
 @vertex

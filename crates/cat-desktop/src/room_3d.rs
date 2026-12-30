@@ -4,6 +4,12 @@ use glam::{Mat4, Vec3};
 use crate::assets::LoadedImageRgba;
 use crate::num::{u16_count_to_f32, unit_f32_to_u8, usize_to_u32_sat};
 
+pub const FOOD_BOWL_WORLD_POS: Vec3 = Vec3::new(-0.56, 0.0, 0.34);
+pub const WATER_BOWL_SEPARATED_POS: Vec3 = Vec3::new(0.62, 0.0, 0.36);
+pub const WATER_BOWL_BESIDE_FOOD_POS: Vec3 = Vec3::new(-0.28, 0.0, 0.36);
+pub const CARDBOARD_BOX_WORLD_POS: Vec3 = Vec3::new(0.92, 0.0, 0.04);
+pub const LITTER_TRAY_WORLD_POS: Vec3 = Vec3::new(1.18, 0.0, -0.32);
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct RoomVertex {
@@ -239,8 +245,8 @@ fn add_floor_and_walls(parts: &mut Vec<RoomMeshPart>) {
         vertices: fv,
         indices: fi,
         texture: RoomTextureKind::OakFloor,
-        tint: [0.95, 0.88, 0.78],
-        roughness: 0.42,
+        tint: [0.92, 0.84, 0.74],
+        roughness: 0.64,
         uv_scale: [6.0, 6.0],
         emissive: 0.0,
         model: Mat4::IDENTITY,
@@ -260,8 +266,8 @@ fn add_floor_and_walls(parts: &mut Vec<RoomMeshPart>) {
         vertices: rv,
         indices: ri,
         texture: RoomTextureKind::WovenRug,
-        tint: [0.94, 0.90, 0.84],
-        roughness: 0.92,
+        tint: [0.84, 0.79, 0.72],
+        roughness: 0.94,
         uv_scale: [1.0, 1.0],
         emissive: 0.0,
         model: Mat4::IDENTITY,
@@ -279,12 +285,12 @@ fn add_floor_and_walls(parts: &mut Vec<RoomMeshPart>) {
         (
             Vec3::new(-1.85, 1.35, 0.0),
             Vec3::new(0.06, 1.35, 3.2),
-            [0.96, 0.95, 0.93],
+            [0.95, 0.94, 0.92],
         ),
         (
             Vec3::new(2.15, 1.35, 0.0),
             Vec3::new(0.06, 1.35, 3.2),
-            [0.94, 0.92, 0.90],
+            [0.93, 0.91, 0.89],
         ),
     ] {
         let (wv, wi) = build_box(c, h, col);
@@ -295,8 +301,8 @@ fn add_floor_and_walls(parts: &mut Vec<RoomMeshPart>) {
         vertices: wall_v,
         indices: wall_i,
         texture: RoomTextureKind::PlasterWall,
-        tint: [0.90, 0.85, 0.78],
-        roughness: 0.88,
+        tint: [0.86, 0.81, 0.75],
+        roughness: 0.90,
         uv_scale: [3.0, 2.0],
         emissive: 0.0,
         model: Mat4::IDENTITY,
@@ -317,7 +323,7 @@ fn add_window_assembly(parts: &mut Vec<RoomMeshPart>) {
         (Vec3::new(-0.15, 0.99, -1.46), Vec3::new(0.016, 0.55, 0.03)),
         (Vec3::new(-0.15, 1.02, -1.46), Vec3::new(0.62, 0.016, 0.03)),
     ] {
-        let (tv, ti) = build_box(c, h, [0.96, 0.94, 0.90]);
+        let (tv, ti) = build_box(c, h, [0.94, 0.91, 0.87]);
         append_mesh(&mut trim_v, &mut trim_i, tv, ti);
     }
     parts.push(RoomMeshPart {
@@ -325,7 +331,7 @@ fn add_window_assembly(parts: &mut Vec<RoomMeshPart>) {
         vertices: trim_v,
         indices: trim_i,
         texture: RoomTextureKind::WhiteCeramic,
-        tint: [0.95, 0.92, 0.88],
+        tint: [0.92, 0.89, 0.85],
         roughness: 0.48,
         uv_scale: [1.0, 1.0],
         emissive: 0.0,
@@ -412,14 +418,14 @@ fn add_armchair(parts: &mut Vec<RoomMeshPart>) {
     let (pil_v, pil_i) = build_box(
         Vec3::new(-1.10, 0.48, -0.94),
         Vec3::new(0.16, 0.14, 0.055),
-        [0.96, 0.92, 0.86],
+        [0.94, 0.89, 0.83],
     );
     parts.push(RoomMeshPart {
         name: "ThrowPillow",
         vertices: pil_v,
         indices: pil_i,
         texture: RoomTextureKind::WovenRug,
-        tint: [0.94, 0.88, 0.80],
+        tint: [0.90, 0.84, 0.76],
         roughness: 0.92,
         uv_scale: [1.5, 1.5],
         emissive: 0.0,
@@ -454,7 +460,7 @@ fn add_cat_tree(parts: &mut Vec<RoomMeshPart>) {
         vertices: tree_sisal_v,
         indices: tree_sisal_i,
         texture: RoomTextureKind::SisalRope,
-        tint: [0.85, 0.72, 0.54],
+        tint: [0.82, 0.69, 0.52],
         roughness: 0.92,
         uv_scale: [2.0, 6.0],
         emissive: 0.0,
@@ -469,7 +475,7 @@ fn add_cat_tree(parts: &mut Vec<RoomMeshPart>) {
         (Vec3::new(1.16, 0.50, -0.78), Vec3::new(0.20, 0.025, 0.18)),
         (Vec3::new(0.92, 0.90, -0.88), Vec3::new(0.24, 0.028, 0.22)),
     ] {
-        let (tv, ti) = build_box(c, h, [0.96, 0.92, 0.86]);
+        let (tv, ti) = build_box(c, h, [0.92, 0.88, 0.82]);
         append_mesh(&mut tree_plush_v, &mut tree_plush_i, tv, ti);
     }
     parts.push(RoomMeshPart {
@@ -477,7 +483,7 @@ fn add_cat_tree(parts: &mut Vec<RoomMeshPart>) {
         vertices: tree_plush_v,
         indices: tree_plush_i,
         texture: RoomTextureKind::WovenRug,
-        tint: [0.93, 0.88, 0.80],
+        tint: [0.89, 0.84, 0.77],
         roughness: 0.94,
         uv_scale: [1.5, 1.5],
         emissive: 0.0,
@@ -487,29 +493,22 @@ fn add_cat_tree(parts: &mut Vec<RoomMeshPart>) {
 }
 
 fn add_bowls(parts: &mut Vec<RoomMeshPart>) {
-    let (fbv, fbi) = build_cylinder(
-        Vec3::new(0.56, 0.0, 0.34),
-        0.105,
-        0.095,
-        0.042,
-        28,
-        [0.96, 0.94, 0.90],
-    );
+    let (fbv, fbi) = build_cylinder(Vec3::ZERO, 0.105, 0.095, 0.042, 28, [0.94, 0.92, 0.88]);
     parts.push(RoomMeshPart {
         name: "FoodBowl",
         vertices: fbv,
         indices: fbi,
         texture: RoomTextureKind::WhiteCeramic,
-        tint: [0.96, 0.93, 0.89],
+        tint: [0.94, 0.90, 0.86],
         roughness: 0.24,
         uv_scale: [1.0, 1.0],
         emissive: 0.0,
-        model: Mat4::IDENTITY,
+        model: Mat4::from_translation(FOOD_BOWL_WORLD_POS),
         casts_shadow: true,
     });
 
     let (fmv, fmi) = build_cylinder(
-        Vec3::new(0.56, 0.030, 0.34),
+        Vec3::new(0.0, 0.026, 0.0),
         0.078,
         0.064,
         0.022,
@@ -521,37 +520,30 @@ fn add_bowls(parts: &mut Vec<RoomMeshPart>) {
         vertices: fmv,
         indices: fmi,
         texture: RoomTextureKind::SisalRope,
-        tint: [0.85, 0.48, 0.36],
+        tint: [0.84, 0.48, 0.35],
         roughness: 0.72,
         uv_scale: [2.0, 2.0],
         emissive: 0.0,
-        model: Mat4::IDENTITY,
+        model: Mat4::from_translation(FOOD_BOWL_WORLD_POS),
         casts_shadow: false,
     });
 
-    let (wbv, wbi) = build_cylinder(
-        Vec3::new(-0.62, 0.0, 0.36),
-        0.11,
-        0.10,
-        0.052,
-        28,
-        [0.88, 0.93, 0.96],
-    );
+    let (wbv, wbi) = build_cylinder(Vec3::ZERO, 0.11, 0.10, 0.052, 28, [0.86, 0.91, 0.94]);
     parts.push(RoomMeshPart {
         name: "WaterBowl",
         vertices: wbv,
         indices: wbi,
         texture: RoomTextureKind::WhiteCeramic,
-        tint: [0.86, 0.92, 0.96],
+        tint: [0.84, 0.90, 0.94],
         roughness: 0.18,
         uv_scale: [1.0, 1.0],
         emissive: 0.0,
-        model: Mat4::IDENTITY,
+        model: Mat4::from_translation(WATER_BOWL_SEPARATED_POS),
         casts_shadow: true,
     });
 
     let (wsv, wsi) = build_cylinder(
-        Vec3::new(-0.62, 0.044, 0.36),
+        Vec3::new(0.0, 0.042, 0.0),
         0.086,
         0.086,
         0.010,
@@ -563,11 +555,82 @@ fn add_bowls(parts: &mut Vec<RoomMeshPart>) {
         vertices: wsv,
         indices: wsi,
         texture: RoomTextureKind::SkyGlow,
-        tint: [0.55, 0.84, 0.96],
+        tint: [0.52, 0.82, 0.94],
         roughness: 0.10,
         uv_scale: [1.0, 1.0],
-        emissive: 0.12,
-        model: Mat4::IDENTITY,
+        emissive: 0.10,
+        model: Mat4::from_translation(WATER_BOWL_SEPARATED_POS),
+        casts_shadow: false,
+    });
+}
+
+fn add_room_props(parts: &mut Vec<RoomMeshPart>) {
+    let mut box_v = Vec::new();
+    let mut box_i = Vec::new();
+    for (c, h) in [
+        (Vec3::new(0.0, 0.008, 0.0), Vec3::new(0.22, 0.008, 0.18)),
+        (Vec3::new(-0.21, 0.075, 0.0), Vec3::new(0.01, 0.075, 0.18)),
+        (Vec3::new(0.21, 0.075, 0.0), Vec3::new(0.01, 0.075, 0.18)),
+        (Vec3::new(0.0, 0.075, -0.17), Vec3::new(0.22, 0.075, 0.01)),
+        (Vec3::new(0.0, 0.055, 0.17), Vec3::new(0.22, 0.055, 0.01)),
+    ] {
+        let (bv, bi) = build_box(c, h, [0.76, 0.60, 0.42]);
+        append_mesh(&mut box_v, &mut box_i, bv, bi);
+    }
+    parts.push(RoomMeshPart {
+        name: "CardboardBox",
+        vertices: box_v,
+        indices: box_i,
+        texture: RoomTextureKind::SisalRope,
+        tint: [0.74, 0.58, 0.40],
+        roughness: 0.92,
+        uv_scale: [1.5, 1.5],
+        emissive: 0.0,
+        model: Mat4::from_translation(CARDBOARD_BOX_WORLD_POS),
+        casts_shadow: true,
+    });
+
+    let mut tray_v = Vec::new();
+    let mut tray_i = Vec::new();
+    for (c, h, col) in [
+        (
+            Vec3::new(0.0, 0.025, 0.0),
+            Vec3::new(0.20, 0.025, 0.16),
+            [0.84, 0.82, 0.78],
+        ),
+        (
+            Vec3::new(0.0, 0.055, 0.0),
+            Vec3::new(0.18, 0.008, 0.14),
+            [0.78, 0.74, 0.66],
+        ),
+    ] {
+        let (tv, ti) = build_box(c, h, col);
+        append_mesh(&mut tray_v, &mut tray_i, tv, ti);
+    }
+    parts.push(RoomMeshPart {
+        name: "LitterTray",
+        vertices: tray_v,
+        indices: tray_i,
+        texture: RoomTextureKind::WhiteCeramic,
+        tint: [0.85, 0.84, 0.82],
+        roughness: 0.55,
+        uv_scale: [1.0, 1.0],
+        emissive: 0.0,
+        model: Mat4::from_translation(LITTER_TRAY_WORLD_POS),
+        casts_shadow: true,
+    });
+
+    let (tyv, tyi) = build_cylinder(Vec3::ZERO, 0.032, 0.028, 0.044, 18, [0.92, 0.36, 0.32]);
+    parts.push(RoomMeshPart {
+        name: "ToyBall",
+        vertices: tyv,
+        indices: tyi,
+        texture: RoomTextureKind::WovenRug,
+        tint: [0.92, 0.36, 0.32],
+        roughness: 0.82,
+        uv_scale: [2.0, 2.0],
+        emissive: 0.05,
+        model: Mat4::from_translation(Vec3::new(0.0, -2.0, 0.0)),
         casts_shadow: false,
     });
 }
@@ -606,7 +669,7 @@ fn add_floor_lamp(parts: &mut Vec<RoomMeshPart>) {
         vertices: lsv,
         indices: lsi,
         texture: RoomTextureKind::WovenRug,
-        tint: [1.0, 0.92, 0.78],
+        tint: [0.96, 0.88, 0.74],
         roughness: 0.82,
         uv_scale: [1.0, 1.0],
         emissive: 0.45,
@@ -623,6 +686,7 @@ pub fn build_living_room_scene() -> Vec<RoomMeshPart> {
     add_armchair(&mut parts);
     add_cat_tree(&mut parts);
     add_bowls(&mut parts);
+    add_room_props(&mut parts);
     add_floor_lamp(&mut parts);
     parts
 }
@@ -664,11 +728,11 @@ pub fn generate_room_texture(kind: RoomTextureKind) -> LoadedImageRgba {
                     let slub = ((tex_u * 37.0 + tex_v * 29.0).sin() * 0.5 + 0.5) * 0.025;
                     let rim = if rad > 0.42 { -0.05 } else { 0.0 };
                     let shade = 0.84 + warp + weft + slub + rim;
-                    [0.86 * shade, 0.80 * shade, 0.72 * shade]
+                    [0.84 * shade, 0.78 * shade, 0.70 * shade]
                 }
                 RoomTextureKind::PlasterWall => {
                     let n = ((tex_u * 19.0).sin() * (tex_v * 23.0).cos() * 0.5 + 0.5) * 0.04;
-                    [0.92 + n, 0.89 + n, 0.84 + n]
+                    [0.90 + n, 0.87 + n, 0.82 + n]
                 }
                 RoomTextureKind::FabricSage => {
                     let weave = (((tex_u * 90.0).sin() * 0.5 + 0.5)
@@ -681,7 +745,7 @@ pub fn generate_room_texture(kind: RoomTextureKind) -> LoadedImageRgba {
                     let shade = 0.76 + rope * 0.22;
                     [0.90 * shade, 0.80 * shade, 0.65 * shade]
                 }
-                RoomTextureKind::WhiteCeramic => [0.96, 0.95, 0.93],
+                RoomTextureKind::WhiteCeramic => [0.94, 0.93, 0.91],
                 RoomTextureKind::SkyGlow => {
                     let sky = 1.0 - tex_v * 0.35;
                     [0.74 * sky + 0.22, 0.86 * sky + 0.12, 0.98]
