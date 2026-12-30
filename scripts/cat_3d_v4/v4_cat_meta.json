@@ -1,0 +1,602 @@
+{
+  "version": "v4",
+  "bone_count": 45,
+  "bones": [
+    "Root",
+    "Pelvis",
+    "Spine1",
+    "Spine2",
+    "Spine3",
+    "Chest",
+    "Neck1",
+    "Neck2",
+    "Head",
+    "Jaw",
+    "Eye_L",
+    "Eye_R",
+    "Eyelid_Up_L",
+    "Eyelid_Up_R",
+    "Eyelid_Lo_L",
+    "Eyelid_Lo_R",
+    "Ear_L",
+    "Ear_R",
+    "Scapula_L",
+    "Scapula_R",
+    "UpperArm_L",
+    "UpperArm_R",
+    "Forearm_L",
+    "Forearm_R",
+    "Carpus_L",
+    "Carpus_R",
+    "ForeDigits_L",
+    "ForeDigits_R",
+    "Hip_L",
+    "Hip_R",
+    "Thigh_L",
+    "Thigh_R",
+    "Hock_L",
+    "Hock_R",
+    "HindDigits_L",
+    "HindDigits_R",
+    "Tail1",
+    "Tail2",
+    "Tail3",
+    "Tail4",
+    "Tail5",
+    "Tail6",
+    "Tail7",
+    "Belly_Pouch",
+    "Ribcage_Breath"
+  ],
+  "morph_targets": [
+    "Morph_CobbyBSH",
+    "Morph_DollPersian",
+    "Morph_RegalRagdoll",
+    "Morph_SleekTabby"
+  ],
+  "morph_eye_deltas_blender": {
+    "Morph_CobbyBSH": {
+      "L": [
+        0.0008,
+        0.001,
+        0.0004
+      ],
+      "R": [
+        -0.0008,
+        0.001,
+        0.0004
+      ],
+      "scale": 1.045
+    },
+    "Morph_DollPersian": {
+      "L": [
+        0.0012,
+        0.0022,
+        0.0002
+      ],
+      "R": [
+        -0.0012,
+        0.0022,
+        0.0002
+      ],
+      "scale": 1.065
+    },
+    "Morph_RegalRagdoll": {
+      "L": [
+        0.0004,
+        -0.0045,
+        0.002
+      ],
+      "R": [
+        -0.0004,
+        -0.0045,
+        0.002
+      ],
+      "scale": 1.035
+    },
+    "Morph_SleekTabby": {
+      "L": [
+        -0.0006,
+        -0.0012,
+        0.0005
+      ],
+      "R": [
+        0.0006,
+        -0.0012,
+        0.0005
+      ],
+      "scale": 0.99
+    }
+  },
+  "morph_eye_deltas_gltf": {
+    "Morph_CobbyBSH": {
+      "L": [
+        0.0008,
+        0.0004,
+        -0.001
+      ],
+      "R": [
+        -0.0008,
+        0.0004,
+        -0.001
+      ],
+      "scale": 1.045
+    },
+    "Morph_DollPersian": {
+      "L": [
+        0.0012,
+        0.0002,
+        -0.0022
+      ],
+      "R": [
+        -0.0012,
+        0.0002,
+        -0.0022
+      ],
+      "scale": 1.065
+    },
+    "Morph_RegalRagdoll": {
+      "L": [
+        0.0004,
+        0.002,
+        0.0045
+      ],
+      "R": [
+        -0.0004,
+        0.002,
+        0.0045
+      ],
+      "scale": 1.035
+    },
+    "Morph_SleekTabby": {
+      "L": [
+        -0.0006,
+        0.0005,
+        0.0012
+      ],
+      "R": [
+        0.0006,
+        0.0005,
+        0.0012
+      ],
+      "scale": 0.99
+    }
+  },
+  "regal_ragdoll_eye_delta_blender_L": [
+    0.0004,
+    -0.0045,
+    0.002
+  ],
+  "regal_ragdoll_eye_delta_gltf_L": [
+    0.0004,
+    0.002,
+    0.0045
+  ],
+  "eyelid_spec": {
+    "r_lid_up": 0.012170013910233975,
+    "r_lid_lo": 0.012050013910233975,
+    "upper_close_deg": -54.5,
+    "lower_close_deg": 26.5,
+    "upper_share": 0.68,
+    "lower_share": 0.32,
+    "up_margin_closed_deg": -12.176060486125335,
+    "lo_margin_closed_deg": -9.73105869434984
+  },
+  "tail_pts_straightened": [
+    [
+      0.0,
+      0.178,
+      0.272
+    ],
+    [
+      0.0,
+      0.201346,
+      0.29886
+    ],
+    [
+      0.0,
+      0.21829,
+      0.328737
+    ],
+    [
+      0.0,
+      0.232339,
+      0.360667
+    ],
+    [
+      0.0,
+      0.243302,
+      0.393
+    ],
+    [
+      0.0,
+      0.245567,
+      0.425333
+    ],
+    [
+      0.0,
+      0.23787,
+      0.457667
+    ],
+    [
+      0.0,
+      0.225444,
+      0.49
+    ]
+  ],
+  "gaits": {
+    "Walk_Plush": {
+      "frames": 24,
+      "cycle_s": 0.8,
+      "stride_m": 0.336,
+      "natural_speed_mps": 0.42,
+      "duty_fore": 0.64,
+      "duty_hind": 0.6,
+      "td_phase": {
+        "HL": 0.0,
+        "FL": 0.22,
+        "HR": 0.5,
+        "FR": 0.72
+      },
+      "stance_width_f_m": 0.038,
+      "stance_width_h_m": 0.04
+    },
+    "Walk_Cobby": {
+      "frames": 24,
+      "cycle_s": 0.8,
+      "stride_m": 0.304,
+      "natural_speed_mps": 0.38,
+      "duty_fore": 0.68,
+      "duty_hind": 0.64,
+      "td_phase": {
+        "HL": 0.0,
+        "FL": 0.22,
+        "HR": 0.5,
+        "FR": 0.72
+      },
+      "stance_width_f_m": 0.044,
+      "stance_width_h_m": 0.045
+    },
+    "Walk_Brisk": {
+      "frames": 18,
+      "cycle_s": 0.6,
+      "stride_m": 0.324,
+      "natural_speed_mps": 0.54,
+      "duty_fore": 0.6,
+      "duty_hind": 0.56,
+      "td_phase": {
+        "HL": 0.0,
+        "FL": 0.24,
+        "HR": 0.5,
+        "FR": 0.74
+      },
+      "stance_width_f_m": 0.032,
+      "stance_width_h_m": 0.034
+    },
+    "Trot_Play": {
+      "frames": 16,
+      "cycle_s": 0.5333,
+      "stride_m": 0.405,
+      "natural_speed_mps": 0.7594,
+      "duty_fore": 0.48,
+      "duty_hind": 0.44,
+      "td_phase": {
+        "HL": 0.0,
+        "FR": 0.0,
+        "HR": 0.5,
+        "FL": 0.5
+      },
+      "stance_width_f_m": 0.032,
+      "stance_width_h_m": 0.034
+    }
+  },
+  "walks": {
+    "Walk_Plush": {
+      "frames": 24,
+      "cycle_s": 0.8,
+      "stride_m": 0.336,
+      "natural_speed_mps": 0.42,
+      "duty_fore": 0.64,
+      "duty_hind": 0.6,
+      "td_phase": {
+        "HL": 0.0,
+        "FL": 0.22,
+        "HR": 0.5,
+        "FR": 0.72
+      },
+      "stance_width_f_m": 0.038,
+      "stance_width_h_m": 0.04
+    },
+    "Walk_Cobby": {
+      "frames": 24,
+      "cycle_s": 0.8,
+      "stride_m": 0.304,
+      "natural_speed_mps": 0.38,
+      "duty_fore": 0.68,
+      "duty_hind": 0.64,
+      "td_phase": {
+        "HL": 0.0,
+        "FL": 0.22,
+        "HR": 0.5,
+        "FR": 0.72
+      },
+      "stance_width_f_m": 0.044,
+      "stance_width_h_m": 0.045
+    },
+    "Walk_Brisk": {
+      "frames": 18,
+      "cycle_s": 0.6,
+      "stride_m": 0.324,
+      "natural_speed_mps": 0.54,
+      "duty_fore": 0.6,
+      "duty_hind": 0.56,
+      "td_phase": {
+        "HL": 0.0,
+        "FL": 0.24,
+        "HR": 0.5,
+        "FR": 0.74
+      },
+      "stance_width_f_m": 0.032,
+      "stance_width_h_m": 0.034
+    },
+    "Trot_Play": {
+      "frames": 16,
+      "cycle_s": 0.5333,
+      "stride_m": 0.405,
+      "natural_speed_mps": 0.7594,
+      "duty_fore": 0.48,
+      "duty_hind": 0.44,
+      "td_phase": {
+        "HL": 0.0,
+        "FR": 0.0,
+        "HR": 0.5,
+        "FL": 0.5
+      },
+      "stance_width_f_m": 0.032,
+      "stance_width_h_m": 0.034
+    }
+  },
+  "animations": [
+    "Idle_Stand",
+    "Walk_Plush",
+    "Walk_Cobby",
+    "Walk_Brisk",
+    "Trot_Play",
+    "Turn_Left_90",
+    "Turn_Right_90",
+    "Stand_To_Sit",
+    "Sit_Alert",
+    "Sit_To_Loaf",
+    "Loaf_Rest",
+    "Loaf_To_Sleep",
+    "Sleep_Curl",
+    "Wake_Stretch",
+    "Eat_Kibble",
+    "Drink_Lap",
+    "Groom_Face",
+    "Play_Pounce",
+    "Happy_Purr"
+  ],
+  "desktop_glb": {
+    "raw_bytes": 11241288,
+    "raw_mb": 10.721,
+    "gz_bytes": 6885681,
+    "gz_mb": 6.567,
+    "bone_count": 45,
+    "clip_count": 19,
+    "image_count": 4,
+    "extensions_required": [],
+    "body_morph_max_pos_mm": [
+      15.61,
+      15.96,
+      22.13,
+      8.27
+    ],
+    "body_morph_max_nrm_delta": [
+      1.6923,
+      1.5638,
+      1.9958,
+      1.9933
+    ]
+  },
+  "web_glb": {
+    "raw_bytes": 6334368,
+    "raw_mb": 6.041,
+    "gz_bytes": 3246142,
+    "gz_mb": 3.096,
+    "bone_count": 45,
+    "clip_count": 19,
+    "image_count": 0,
+    "extensions_required": [],
+    "body_morph_max_pos_mm": [
+      15.61,
+      15.96,
+      22.13,
+      8.27
+    ],
+    "body_morph_max_nrm_delta": [
+      1.9584,
+      1.9915,
+      1.9958,
+      1.9979
+    ]
+  },
+  "verification": {
+    "max_lr_bone_len_diff_mm": 0.0,
+    "max_tail_bone_x_mm": 0.0,
+    "max_edge_weight_l1": 0.4499,
+    "edges_l1_gt_05": 0,
+    "low_belly_trunk_share": 0.781,
+    "global_lbs_det_min": 0.652,
+    "global_max_chest_card_drift_mm": 1.79,
+    "clips": {
+      "Idle_Stand": {
+        "paws_min_z_mm": {
+          "FL": 0.74,
+          "FR": 0.52,
+          "HL": -0.81,
+          "HR": 2.1
+        },
+        "belly_min_z_mm": 62.97,
+        "chest_min_z_mm": 83.2,
+        "head_min_z_mm": 276.74,
+        "tail_mid_z_mm": 384.04,
+        "lbs_det_min": 0.9698,
+        "chest_card_max_drift_mm": 0.61,
+        "tail_card_max_drift_mm": 0.23
+      },
+      "Sit_Alert": {
+        "paws_min_z_mm": {
+          "FL": 0.72,
+          "FR": 0.48,
+          "HL": 1.52,
+          "HR": 3.8
+        },
+        "belly_min_z_mm": 56.68,
+        "chest_min_z_mm": 72.75,
+        "head_min_z_mm": 259.85,
+        "tail_mid_z_mm": 39.63,
+        "lbs_det_min": 0.6653,
+        "chest_card_max_drift_mm": 0.91,
+        "tail_card_max_drift_mm": 0.74
+      },
+      "Loaf_Rest": {
+        "paws_min_z_mm": {
+          "FL": 2.47,
+          "FR": 2.37,
+          "HL": -0.69,
+          "HR": 2.54
+        },
+        "belly_min_z_mm": 9.15,
+        "chest_min_z_mm": 53.13,
+        "head_min_z_mm": 153.05,
+        "tail_mid_z_mm": 23.56,
+        "lbs_det_min": 0.6582,
+        "chest_card_max_drift_mm": 1.5,
+        "tail_card_max_drift_mm": 0.93
+      },
+      "Sleep_Curl": {
+        "paws_min_z_mm": {
+          "FL": -0.79,
+          "FR": 1.2,
+          "HL": -0.69,
+          "HR": 2.54
+        },
+        "belly_min_z_mm": 9.36,
+        "chest_min_z_mm": 21.03,
+        "head_min_z_mm": 46.89,
+        "tail_mid_z_mm": 21.11,
+        "lbs_det_min": 0.652,
+        "chest_card_max_drift_mm": 1.79,
+        "tail_card_max_drift_mm": 0.93
+      },
+      "Eat_Kibble": {
+        "nose_z_min_mm": 46.92,
+        "nose_z_max_mm": 50.94,
+        "lbs_det_min": 0.6748,
+        "chest_card_max_drift_mm": 1.46
+      },
+      "Drink_Lap": {
+        "skull_drift_mm": 0.0,
+        "nose_z_mm": 47.39,
+        "lbs_det_min": 0.6668
+      },
+      "Groom_Face": {
+        "support_fl_z_mm": [
+          0.72,
+          0.72
+        ],
+        "lifted_fr_max_z_mm": 204.2,
+        "ear_r_fold_deg": -35.5,
+        "lbs_det_min": 0.6661
+      },
+      "Walk_Plush": {
+        "stance_min_z_mm": -1.76,
+        "scapula_pump_mm": 14.56,
+        "empirical_td_rel_HL": {
+          "HL": 0.0,
+          "FL": 0.208,
+          "HR": 0.5,
+          "FR": 0.708
+        },
+        "lbs_det_min": 0.6716,
+        "chest_card_max_drift_mm": 1.15,
+        "natural_speed_mps": 0.42
+      },
+      "Walk_Cobby": {
+        "stance_min_z_mm": -1.28,
+        "scapula_pump_mm": 11.29,
+        "empirical_td_rel_HL": {
+          "HL": 0.0,
+          "FL": 0.208,
+          "HR": 0.5,
+          "FR": 0.708
+        },
+        "lbs_det_min": 0.658,
+        "chest_card_max_drift_mm": 1.15,
+        "natural_speed_mps": 0.38
+      },
+      "Walk_Brisk": {
+        "stance_min_z_mm": -0.86,
+        "scapula_pump_mm": 15.61,
+        "empirical_td_rel_HL": {
+          "HL": 0.0,
+          "FL": 0.222,
+          "HR": 0.5,
+          "FR": 0.722
+        },
+        "lbs_det_min": 0.6706,
+        "chest_card_max_drift_mm": 1.13,
+        "natural_speed_mps": 0.54
+      },
+      "Trot_Play": {
+        "stance_min_z_mm": 1.17,
+        "scapula_pump_mm": 16.31,
+        "empirical_td_rel_HL": {
+          "HL": 0.0,
+          "FL": 0.5,
+          "HR": 0.5,
+          "FR": 0.0
+        },
+        "lbs_det_min": 0.6854,
+        "chest_card_max_drift_mm": 1.02,
+        "natural_speed_mps": 0.7594
+      },
+      "Turn_Left_90": {
+        "lbs_det_min": 0.8504,
+        "chest_card_max_drift_mm": 0.83
+      },
+      "Turn_Right_90": {
+        "lbs_det_min": 0.8386,
+        "chest_card_max_drift_mm": 0.81
+      },
+      "Stand_To_Sit": {
+        "lbs_det_min": 0.6653,
+        "chest_card_max_drift_mm": 0.91
+      },
+      "Sit_To_Loaf": {
+        "lbs_det_min": 0.6582,
+        "chest_card_max_drift_mm": 1.5
+      },
+      "Loaf_To_Sleep": {
+        "lbs_det_min": 0.652,
+        "chest_card_max_drift_mm": 1.79
+      },
+      "Wake_Stretch": {
+        "lbs_det_min": 0.743,
+        "chest_card_max_drift_mm": 0.95
+      },
+      "Play_Pounce": {
+        "lbs_det_min": 0.6858,
+        "chest_card_max_drift_mm": 1.02
+      },
+      "Happy_Purr": {
+        "lbs_det_min": 0.818,
+        "chest_card_max_drift_mm": 0.83
+      }
+    }
+  },
+  "total_polys": 43505,
+  "head_polys": 16991,
+  "fur_card_count": 652
+}

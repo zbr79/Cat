@@ -699,8 +699,8 @@ pub fn default_fur_card_atlas() -> LoadedImageRgba {
 
 pub fn resolve_glb_path(asset_dir: &Path) -> Result<PathBuf, String> {
     let candidates = [
-        asset_dir.join("cat_v4_living.glb"),
         asset_dir.join("cat_v4_desktop.glb"),
+        asset_dir.join("cat_v4_living.glb"),
         asset_dir.join("cat_v4.glb"),
         asset_dir.join("cat_v3_studio.glb"),
         asset_dir.join("cat_v3_studio_web.glb"),

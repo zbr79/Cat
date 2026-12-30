@@ -755,16 +755,16 @@ impl PoseGraphPlayer {
             }
         }
 
-        let elev_weights: [f32; 7] = [0.42, 0.28, 0.16, 0.08, 0.04, 0.02, 0.0];
-        let curl_weights: [f32; 7] = [0.0, 0.04, 0.10, 0.18, 0.24, 0.24, 0.20];
+        let elev_weights: [f32; 7] = [0.36, 0.24, 0.14, 0.08, 0.05, 0.03, 0.02];
+        let curl_weights: [f32; 7] = [0.0, 0.04, 0.08, 0.14, 0.18, 0.18, 0.14];
         let sway_weights: [f32; 7] = [0.16, 0.20, 0.24, 0.26, 0.28, 0.30, 0.32];
         let flick_weights: [f32; 7] = [0.0, 0.0, 0.0, 0.06, 0.18, 0.34, 0.42];
         let names = [
             "Tail1", "Tail2", "Tail3", "Tail4", "Tail5", "Tail6", "Tail7",
         ];
 
-        let elev_rad = (elev - 0.50) * 1.15 - tuck * 0.72;
-        let curl_rad = curl * 0.95;
+        let elev_rad = (elev - 0.52) * 0.58 - tuck * 0.72;
+        let curl_rad = (curl - 0.30) * 0.42;
         let flick_rad = params.tip_flick.clamp(-1.0, 1.0) * 0.72;
 
         for (seg, &name) in names.iter().enumerate() {

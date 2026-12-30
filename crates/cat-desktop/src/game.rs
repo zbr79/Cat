@@ -427,17 +427,19 @@ impl GameWorld {
         self.pending_bowl_target = None;
         self.eat_drink_timer = 0.0;
         self.purr_timer = 0.0;
-        self.manual_pose_timer = 0.0;
+        self.manual_pose_timer = 1.6;
         self.telegraph_timer = 0.0;
         self.move_speed = 0.0;
         self.yaw_velocity = 0.0;
         self.fur_spring_vel = Vec3::ZERO;
         self.visual.fur_inertia_world = Vec3::ZERO;
+        self.visual.spine_curve_yaw = 0.0;
+        self.visual.spine_bank_roll = 0.0;
         let reset_pos = Vec3::new(0.0, sample_ground_y(0.0, 0.04), 0.04);
         self.cat_pos = reset_pos;
         self.target_pos = reset_pos;
         self.cat_yaw = 0.25;
-        self.skeleton.reset("Idle_Breathe");
+        self.skeleton.reset("Idle_Stand");
         self.sync_visual_from_snapshot(1.0 / 60.0);
     }
 
@@ -711,17 +713,17 @@ impl GameWorld {
         self.cam_preset = preset;
         match preset {
             CameraPreset::HeroThreeQuarter => {
-                self.cam_yaw = 0.62;
-                self.cam_pitch = 0.24;
-                self.cam_distance = 1.04;
-                self.cam_target = self.cat_pos + Vec3::new(0.0, 0.22, 0.0);
+                self.cam_yaw = self.cat_yaw + 0.42;
+                self.cam_pitch = 0.20;
+                self.cam_distance = 0.96;
+                self.cam_target = self.cat_pos + Vec3::new(0.0, 0.23, 0.0);
             }
             CameraPreset::FaceCloseUp => {
-                self.cam_yaw = self.cat_yaw + 0.18;
-                self.cam_pitch = 0.10;
-                self.cam_distance = 0.46;
+                self.cam_yaw = self.cat_yaw + 0.08;
+                self.cam_pitch = 0.06;
+                self.cam_distance = 0.39;
                 let fwd = Vec3::new(self.cat_yaw.sin(), 0.0, self.cat_yaw.cos());
-                self.cam_target = self.cat_pos + fwd * 0.16 + Vec3::new(0.0, 0.33, 0.0);
+                self.cam_target = self.cat_pos + fwd * 0.20 + Vec3::new(0.0, 0.345, 0.0);
             }
             CameraPreset::FullRoom => {
                 self.cam_yaw = 0.36;
@@ -1247,12 +1249,12 @@ impl GameWorld {
         let rate = (dt * 4.5).min(1.0);
         match self.cam_preset {
             CameraPreset::HeroThreeQuarter => {
-                let goal = self.cat_pos + Vec3::new(0.0, 0.22, 0.0);
+                let goal = self.cat_pos + Vec3::new(0.0, 0.23, 0.0);
                 self.cam_target = self.cam_target.lerp(goal, rate);
             }
             CameraPreset::FaceCloseUp => {
                 let fwd = Vec3::new(self.cat_yaw.sin(), 0.0, self.cat_yaw.cos());
-                let goal = self.cat_pos + fwd * 0.16 + Vec3::new(0.0, 0.33, 0.0);
+                let goal = self.cat_pos + fwd * 0.20 + Vec3::new(0.0, 0.345, 0.0);
                 self.cam_target = self.cam_target.lerp(goal, rate);
             }
             CameraPreset::FullRoom => {}

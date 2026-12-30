@@ -129,9 +129,10 @@ fn vs_room(v: RoomVertexIn) -> RoomVertexOut {
 fn sample_shadow_pcf(light_clip: vec4<f32>, n_dot_l: f32, frag_xy: vec2<f32>) -> f32 {
     let proj = light_clip.xyz / max(light_clip.w, 0.0001);
     let uv = vec2<f32>(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
-    let in_bounds = uv.x >= 0.01 && uv.x <= 0.99 && uv.y >= 0.01 && uv.y <= 0.99
-        && proj.z >= 0.0 && proj.z <= 1.0;
-    let bias = max(0.00045 * (1.0 - n_dot_l), 0.00012);
+    let border = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    let in_bounds = border > 0.005 && proj.z >= 0.0 && proj.z <= 1.0;
+    let edge_fade = smoothstep(0.005, 0.055, border);
+    let bias = max(0.00055 * (1.0 - n_dot_l), 0.00015);
     let depth = clamp(proj.z - bias, 0.0, 1.0);
     let texel = 1.65 / 2048.0;
     let ang = ign_angle(frag_xy);
@@ -145,7 +146,7 @@ fn sample_shadow_pcf(light_clip: vec4<f32>, n_dot_l: f32, frag_xy: vec2<f32>) ->
         let sample_uv = clamp(uv + rot_p * texel, vec2<f32>(0.0), vec2<f32>(1.0));
         acc = acc + textureSampleCompareLevel(t_shadow, s_shadow, sample_uv, depth);
     }
-    return select(1.0, acc / 12.0, in_bounds);
+    return select(1.0, mix(1.0, acc / 12.0, edge_fade), in_bounds);
 }
 
 fn sphere_contact_ao(p_floor: vec3<f32>, center: vec3<f32>, radius: f32, height_soft: f32) -> f32 {

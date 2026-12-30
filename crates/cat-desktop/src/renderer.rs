@@ -24,7 +24,7 @@ use crate::room_3d::{
 };
 
 const SHADOW_SIZE: u32 = 2048;
-const SHADOW_ORTHO_HALF: f32 = 1.18;
+const SHADOW_ORTHO_HALF: f32 = 1.72;
 const MSAA_SAMPLES: u32 = 4;
 const FUR_SHELL_COUNT: usize = 16;
 

@@ -16,7 +16,6 @@ use winit::window::{Window, WindowId};
 use cat_desktop::assets::{BREED_SPECS, load_cat_glb, resolve_glb_path, resolve_normal_path};
 use cat_desktop::game::{CameraPreset, DesktopPetZone, DragPetInput, GameWorld, TimeOfDay};
 use cat_desktop::num::{f64_to_f32_clamped, u32_dim_to_f32};
-use cat_desktop::pose::sample_ground_y;
 use cat_desktop::renderer::CatRenderer3d;
 
 struct CliArgs {
@@ -107,7 +106,7 @@ fn run_headless_proof(args: &CliArgs, out_path: &Path) -> Result<(), String> {
     let p1 = renderer.render_to_rgba(&mut world)?;
 
     world.apply_camera_preset(CameraPreset::FaceCloseUp);
-    world.tick(0.10);
+    world.tick(0.04);
     let p2 = renderer.render_to_rgba(&mut world)?;
 
     world.select_breed(walk_breed);
@@ -123,10 +122,7 @@ fn run_headless_proof(args: &CliArgs, out_path: &Path) -> Result<(), String> {
 
     world.select_breed(sunset_breed);
     world.set_time_of_day(TimeOfDay::GoldenSunset);
-    world.walking_override = false;
-    world.cat_pos = glam::Vec3::new(0.0, sample_ground_y(0.0, 0.04), 0.04);
-    world.cat_yaw = 0.28;
-    world.skeleton.transition_to("Idle_Breathe", 0.02);
+    world.cat_yaw = 0.25;
     world.tick(0.15);
     world.apply_camera_preset(CameraPreset::HeroThreeQuarter);
     let p4 = renderer.render_to_rgba(&mut world)?;
