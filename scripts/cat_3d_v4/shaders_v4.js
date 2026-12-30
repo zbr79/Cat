@@ -559,7 +559,7 @@
            // 4. Concave-bowl opposite-side caustic light crescent!
            vec3 N_caustic = normalize(mix(vec3(0.0, 0.0, 1.0), vec3(-dir2, 0.55), 0.78));
            vec3 L_refr = refract(-L_loc, N_dome, 1.0 / max(uIOR, 1.01));
-           float causticDot = clamp(dot(N_caustic, -L_refr), 0.0, 1.0);
+           float causticDot = clamp(dot(N_caustic, -L_refr), 1e-4, 1.0);
            float collarette = 0.45 + 0.78 * exp(-pow((radFrac - 0.36) / 0.22, 2.0));
            float causticBand = pow(causticDot, 2.8) * collarette * smoothstep(0.0, 0.22, radFrac);
            float wrapDiff = clamp((dot(N_caustic, L_loc) + 0.35) / 1.35, 0.0, 1.0);
@@ -581,10 +581,10 @@
            irisLit = mix(irisLit, uLimbusTint * (uAmbientColor * 0.55 + uKeyColor * 0.25), limbusMask * 0.85);
 
            // 7. Pitch-black pupil cavity + retro-reflective feline Tapetum Lucidum night glint
-           float retroAlign = pow(clamp(dot(V_w, L_w), 0.0, 1.0), 20.0);
+           float retroAlign = pow(clamp(dot(V_w, L_w), 1e-4, 1.0), 20.0);
            float dimFactor = 1.0 - smoothstep(0.22, 0.92, uAmbientLux);
            float tapRadial = smoothstep(0.0, -0.18, sdP);
-           vec3 tapetumGlow = uTapetumColor * uKeyColor * retroAlign * dimFactor * pow(uPupilDilation, 1.8) * tapRadial * 0.95;
+           vec3 tapetumGlow = uTapetumColor * uKeyColor * retroAlign * dimFactor * pow(max(uPupilDilation, 1e-4), 1.8) * tapRadial * 0.95;
            vec3 pupilCol = vec3(0.002, 0.0025, 0.0035) + tapetumGlow;
 
            vec3 eyeCol = mix(scleraCol * (uAmbientColor + uKeyColor * max(dot(N_w, L_w), 0.0)), irisLit, irisMask);
@@ -653,7 +653,7 @@
         `{
            float ndv = clamp(dot(normalize(geometryNormal), normalize(geometryViewDir)), 0.0, 1.0);
            // Pure Schlick Fresnel F0 = 0.038 (tear lipid film IOR 1.482) — ZERO diffuse white fog!
-           float fresnel = 0.038 + (1.0 - 0.038) * pow(1.0 - ndv, 5.0);
+           float fresnel = 0.038 + (1.0 - 0.038) * pow(max(1.0 - ndv, 1e-4), 5.0);
            float py = (vCorneaUv.y - 0.5) * 2.0 * uFlipIrisY;
            float lidClip = smoothstep(uLidUpper + 0.04, uLidUpper - 0.06, py)
                          * smoothstep(uLidLower - 0.04, uLidLower + 0.06, py);
@@ -725,10 +725,15 @@
   function createWhiskerMaterial(THREE, opts) {
     const o = opts && typeof opts === "object" ? opts : {};
     return new THREE.MeshStandardMaterial({
-      color: new THREE.Color(o.color || "#f3ede4"),
-      roughness: 0.28,
+      color: new THREE.Color(o.color || "#fbf7f0"),
+      emissive: new THREE.Color("#cfc6b8"),
+      emissiveIntensity: 0.45,
+      roughness: 0.32,
       metalness: 0.0,
       envMapIntensity: 0.45,
+      transparent: true,
+      opacity: 0.74,
+      depthWrite: false,
     });
   }
 
@@ -747,17 +752,17 @@
       uSunColor:      { value: o.sunColor ? o.sunColor.clone() : new THREE.Color(1.45, 1.38, 1.24) },
       uRimDir:        { value: (o.rimDir ? o.rimDir.clone() : new THREE.Vector3(-1.85, 1.35, -1.35)).normalize() },
       uRimColor:      { value: o.rimColor ? o.rimColor.clone() : new THREE.Color(0.55, 0.58, 0.65) },
-      uEarSssTint:    { value: o.earSssTint ? o.earSssTint.clone() : new THREE.Color(0.95, 0.28, 0.22) },
+      uEarSssTint:    { value: o.earSssTint ? o.earSssTint.clone() : new THREE.Color(0.74, 0.44, 0.36) },
       uEarMelanin:    { value: o.earMelanin !== undefined ? Number(o.earMelanin) : 0.88 },
       uNoseWetness:   { value: o.noseWetness !== undefined ? Number(o.noseWetness) : 0.85 },
-      uRootSatBoost:  { value: o.rootSatBoost !== undefined ? Number(o.rootSatBoost) : 0.52 },
+      uRootSatBoost:  { value: o.rootSatBoost !== undefined ? Number(o.rootSatBoost) : 0.42 },
       uSkinRipple:    { value: new THREE.Vector2(0.0, 0.0) }, // (amp, phase)
     };
 
     const mat = new THREE.MeshPhysicalMaterial({
       map: o.coatTex || null,
       normalMap: o.clumpNrmTex || null,
-      normalScale: new THREE.Vector2(0.26, 0.26),
+      normalScale: new THREE.Vector2(0.22, 0.22),
       roughness: 0.88,
       metalness: 0.0,
       envMapIntensity: 0.34,
@@ -841,20 +846,17 @@
                else if (d < d2) { d2 = d; }
              }
            }
-           float edge = sqrt(d2) - sqrt(d1);
-           float dome = pow(clamp(edge * 2.1, 0.0, 1.0), 0.52);
+           float edge = sqrt(max(d2, 0.0)) - sqrt(max(d1, 0.0));
+           float dome = pow(clamp(edge * 2.1, 1e-4, 1.0), 0.52);
            return vec3(dome, clamp(-bestOff * 2.2, -1.0, 1.0));
          }
 
-         // Barré-Brisebois & Bouchard GDC 2011 Fast Thin-Tissue Backlit Ear SSS
+         // Barré-Brisebois & Bouchard GDC 2011 Thin-Tissue Backlit Ear SSS (strictly backlit grazing, never front coral wash!)
          vec3 evalFelineEarSssV4(vec3 N, vec3 V, vec3 L, vec3 lCol, float thinMask, float melanin, vec3 tint) {
            if (thinMask < 0.01) return vec3(0.0);
-           vec3 Ht = normalize(L + N * 0.36);
-           float backTrans = (pow(clamp(dot(V, -Ht), 0.0, 1.0), 3.0) * 1.42 + 0.08) * thinMask;
-           float ndl = dot(N, L);
-           float wrapDiff = max(0.0, (ndl + 0.45) / 1.45) - max(0.0, ndl);
-           float frontWrap = wrapDiff * 0.40 * thinMask;
-           return lCol * tint * (backTrans + frontWrap) * melanin;
+           vec3 Ht = normalize(L + N * 0.28);
+           float backTrans = pow(clamp(dot(V, -Ht), 1e-4, 1.0), 4.5) * 0.34 * thinMask;
+           return lCol * tint * backTrans * melanin;
          }\n`
         + shader.fragmentShader;
 
@@ -864,7 +866,7 @@
         `#include <map_fragment>
          float rootAoBody = texture2D(uRootAoTex, vBodyUv).r;
          vec3 satBody = pow(max(diffuseColor.rgb, vec3(0.002)), vec3(1.0 + (1.0 - rootAoBody) * uRootSatBoost));
-         diffuseColor.rgb = mix(diffuseColor.rgb, satBody, 0.75);
+         diffuseColor.rgb = mix(diffuseColor.rgb, satBody, 0.65);
          float wetMask = smoothstep(0.08, 0.65, vWetNose);
          vec3 cobble = vec3(1.0, 0.0, 0.0);
          if (wetMask > 0.01) {
@@ -898,17 +900,17 @@
          #endif`
       );
 
-      // Multiply indirect diffuse by baked root AO + inject GDC 2011 backlit ear SSS!
+      // Multiply indirect diffuse by baked root AO + subtle backlit ear SSS only!
       shader.fragmentShader = shader.fragmentShader.replace(
         "#include <lights_fragment_end>",
         `#include <lights_fragment_end>
-         reflectedLight.indirectDiffuse *= mix(0.45, 1.0, rootAoBody);
+         reflectedLight.indirectDiffuse *= mix(0.58, 1.0, rootAoBody);
          if (vEarSss > 0.01) {
            vec3 nEar = normalize(vBodyWorldN);
            vec3 vEar = normalize(cameraPosition - vBodyWorldPos);
-           vec3 earSss = evalFelineEarSssV4(nEar, vEar, normalize(uSunDir), uSunColor, vEarSss, uEarMelanin, uEarSssTint)
-                       + evalFelineEarSssV4(nEar, vEar, normalize(uRimDir), uRimColor, vEarSss, uEarMelanin, uEarSssTint) * 0.75;
-           reflectedLight.directDiffuse += earSss;
+           vec3 earSss = evalFelineEarSssV4(nEar, vEar, normalize(uSunDir), uSunColor, vEarSss, uEarMelanin, uEarSssTint) * 0.50
+                       + evalFelineEarSssV4(nEar, vEar, normalize(uRimDir), uRimColor, vEarSss, uEarMelanin, uEarSssTint) * 0.16;
+           reflectedLight.directDiffuse += min(earSss, vec3(0.18, 0.11, 0.09));
          }`
       );
     };
@@ -931,7 +933,7 @@
     });
     mat.userData.shellH = shellH;
     mat.userData.sharedUniforms = sharedUniforms;
-    mat.customProgramCacheKey = () => "cat_v4_combed_fur_shell_fast_" + (useAttr ? "attr" : "noattr");
+    mat.customProgramCacheKey = () => "cat_v4_combed_fur_shell_fast2_" + (useAttr ? "attr" : "noattr");
 
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uShellH        = { value: shellH };
@@ -1011,7 +1013,7 @@
          vec3 petDefl = vec3(0.0);
          if (uPetStrength > 0.01) {
            float dp = distance(wpFur.xyz, uPetPosWorld);
-           float pf = pow(clamp(1.0 - dp / 0.11, 0.0, 1.0), 2.0) * uPetStrength;
+           float pf = pow(clamp(1.0 - dp / 0.11, 1e-4, 1.0), 2.0) * uPetStrength;
            petDefl = (uPetDirWorld * 0.65 - wnFur * 0.35) * pf;
          }
          vec3 swayW = gWorld + uTurnInertia * (uShellH * uShellH) + petDefl;
@@ -1062,8 +1064,8 @@
          varying vec3 vFiberTanW;
 
          float strandSpecV4(vec3 T, vec3 H, float p) {
-           float th = dot(T, H);
-           float sinSq = max(0.0, 1.0 - th * th);
+           float th = clamp(dot(T, H), -1.0, 1.0);
+           float sinSq = max(1e-4, 1.0 - th * th);
            return pow(sinSq, p * 0.5) * ((p + 2.0) * 0.039788735);
          }\n`
         + shader.fragmentShader;
@@ -1078,10 +1080,11 @@
       shader.fragmentShader = shader.fragmentShader.replace(
         "#include <opaque_fragment>",
         `{
-           if (vFurLen < 0.06) discard;
+           if (vFurLen < 0.08) discard;
            vec4 groomF = texture2D(uFlowLenTex, vFurUv);
            float lenMask = groomF.b * vFurLen;
-           if (lenMask < 0.05) discard;
+           float lenFade = smoothstep(0.10, 0.34, lenMask);
+           if (lenFade < 0.02) discard;
 
            vec2 fTs = groomF.rg * 2.0 - 1.0;
            float hp = pow(max(uShellH, 0.001), uBendPower);
@@ -1097,18 +1100,18 @@
            float hRel = uShellH / max(effLen, 0.02);
            if (hRel > 1.0) discard;
 
-           float taperR = (1.0 - pow(hRel, 1.12)) * 1.06;
+           float taperR = (1.0 - pow(clamp(hRel, 1e-4, 1.0), 1.12)) * 1.06;
            float fw = max(fwidth(coreDist), 0.065);
            float cov = smoothstep(1.0 - taperR - fw, 1.0 - taperR + fw, coreDist);
-           float alpha = cov * mix(0.68, 0.24, uShellH);
+           float alpha = cov * lenFade * mix(0.42, 0.16, uShellH);
            if (alpha < 0.035) discard;
 
            vec3 baseAlbedo = diffuseColor.rgb;
            float bakedAo = texture2D(uRootAoTex, vFurUv).r;
-           // Balanced velvet root-to-tip depth (luminous creamy whites, rich dark shadows!)
-           float depthAo = mix(1.0 - uRootAoDark, 1.0, pow(uShellH, 0.90));
-           float aoTotal = clamp(mix(0.68, 1.0, bakedAo) * depthAo, 0.36, 1.0);
-           vec3 aMulti = pow(max(baseAlbedo, vec3(0.002)), vec3(1.0 + (1.0 - aoTotal) * uRootSatBoost * 0.65));
+           // Luminance-matched velvet root-to-tip depth matching Cat_Body seamlessly (zero dark speckles on white fur!)
+           float depthAo = mix(0.84, 1.02, pow(max(uShellH, 1e-4), 0.85));
+           float aoTotal = clamp(mix(0.82, 1.0, bakedAo) * depthAo, 0.78, 1.04);
+           vec3 aMulti = pow(max(baseAlbedo, vec3(0.002)), vec3(1.0 + (1.0 - min(aoTotal, 1.0)) * 0.25));
 
            vec3 N = normalize(vWorldNormFur);
            vec3 T = normalize(vFiberTanW);
@@ -1116,36 +1119,41 @@
            vec3 L = normalize(uSunDir);
            vec3 H = normalize(L + V);
 
-           float sJit = (strandId - 0.5) * 0.20;
+           float sJit = (strandId - 0.5) * 0.18;
            vec3 T_r = normalize(T + N * (-0.075 + sJit));
            vec3 T_trt = normalize(T + N * (0.115 + sJit * 1.35));
 
            float nl = dot(N, L);
            float sinTL = sqrt(max(0.0, 1.0 - dot(T, L) * dot(T, L)));
-           float dWrap = clamp((nl + 0.58) / 1.58, 0.0, 1.0);
-           float diffK = mix(sinTL, dWrap, 0.62) * (1.0 + uMedulla * 0.18);
+           float dWrap = clamp((nl + 0.65) / 1.65, 0.15, 1.0);
+           float diffK = mix(sinTL, dWrap, 0.72) * (1.0 + uMedulla * 0.14);
 
-           float termGate = smoothstep(-0.18, 0.28, nl);
+           float termGate = smoothstep(-0.14, 0.28, nl);
            float isGuard = smoothstep(0.60, 0.78, maxH);
-           float specR = strandSpecV4(T_r, H, uSpecRPower) * 0.032 * mix(0.45, 1.10, isGuard);
-           vec3 trtTint = mix(baseAlbedo, pow(max(baseAlbedo, vec3(0.002)), vec3(1.35)), 0.55);
-           float sparkle = 0.55 + 0.75 * smoothstep(0.68, 0.98, strandId);
-           vec3 specTrt = strandSpecV4(T_trt, H, uSpecTrtPower) * trtTint * (0.20 * sparkle);
+           float specR = strandSpecV4(T_r, H, uSpecRPower) * 0.026 * mix(0.45, 1.10, isGuard);
+           vec3 trtTint = mix(baseAlbedo, pow(max(baseAlbedo, vec3(0.002)), vec3(1.22)), 0.45);
+           float sparkle = 0.60 + 0.60 * smoothstep(0.68, 0.98, strandId);
+           vec3 specTrt = strandSpecV4(T_trt, H, uSpecTrtPower) * trtTint * (0.15 * sparkle);
 
+           // Direct radiance scaled to match Cat_Body MeshPhysicalMaterial (sunLight 2.85 + studio IBL!)
            vec3 direct = uSunColor * (
-             (aMulti * 0.42 * diffK * aoTotal)
-             + ((vec3(specR) + specTrt) * termGate * mix(0.35, 1.0, aoTotal))
+             (aMulti * 0.72 * diffK * aoTotal)
+             + ((vec3(specR) + specTrt) * termGate * mix(0.55, 1.0, aoTotal))
            );
 
-           float backDot = pow(clamp(dot(V, normalize(-L + N * 0.35)), 0.0, 1.0), 3.4);
-           float rimMask = pow(1.0 - abs(dot(N, V)), 1.85);
-           vec3 ttCol = mix(baseAlbedo, vec3(1.0), 0.24) * (0.35 + 0.55 * uMedulla);
-           vec3 ttLit = uSunColor * ttCol * backDot * rimMask * (0.20 + 0.80 * uShellH) * 0.28;
+           float ndvSafe = clamp(1.0 - abs(dot(N, V)), 1e-4, 1.0);
+           float backDot = pow(clamp(dot(V, normalize(-L + N * 0.35)), 1e-4, 1.0), 3.4);
+           float rimMask = pow(ndvSafe, 1.85);
+           vec3 ttCol = mix(baseAlbedo, vec3(1.0), 0.30) * (0.42 + 0.50 * uMedulla);
+           vec3 ttLit = uSunColor * ttCol * backDot * rimMask * (0.20 + 0.80 * uShellH) * 0.26;
 
+           // Bright neutral studio window PMREM bounce matching Cat_Body white & grey fur luminosity!
            float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-           vec3 irr = mix(uGroundColor, uSkyColor, hemi);
-           float sheen = pow(1.0 - abs(dot(N, V)), 3.0) * (0.25 + 0.75 * uShellH);
-           vec3 indirect = irr * aMulti * mix(0.62, 1.0, aoTotal) + irr * ttCol * sheen * (0.16 + 0.18 * uMedulla);
+           float keyLum = clamp(dot(uSunColor, vec3(0.25, 0.50, 0.25)) * 0.42, 0.26, 1.15);
+           vec3 studioIbl = mix(vec3(0.76, 0.74, 0.72), vec3(0.96, 0.97, 1.00), hemi) * keyLum;
+           vec3 irr = max(mix(uGroundColor, uSkyColor, hemi) * 1.45, studioIbl);
+           float sheen = pow(ndvSafe, 2.8) * (0.25 + 0.75 * uShellH);
+           vec3 indirect = irr * aMulti * mix(0.86, 1.0, aoTotal) + irr * ttCol * sheen * (0.18 + 0.18 * uMedulla);
 
            outgoingLight = direct + ttLit + indirect;
            diffuseColor.a = alpha;
@@ -1160,7 +1168,7 @@
   // Builds complete shell stack with Capcom RE:2023 tip-first LOD reduction!
   function createFurShellSystem(THREE, bodyMesh, opts) {
     const o = opts && typeof opts === "object" ? opts : {};
-    const maxShells = o.shellCount || (o.isSoftwareGl ? 4 : 12);
+    const maxShells = o.shellCount || (o.isSoftwareGl ? 3 : 12);
     const attrKey = bodyMesh && bodyMesh.geometry && bodyMesh.geometry.attributes
       ? (Object.keys(bodyMesh.geometry.attributes).find((k) => k.toLowerCase().includes("furattr")) || "_FURATTR")
       : "_FURATTR";
@@ -1183,12 +1191,12 @@
       uSunDir:       { value: new THREE.Vector3(2.15, 2.05, 1.15).normalize() },
       uSunColor:     { value: new THREE.Color(2.40, 2.28, 2.06) },
       uSkyColor:     { value: new THREE.Color(0.55, 0.58, 0.64) },
-      uGroundColor:  { value: new THREE.Color(0.42, 0.34, 0.27) },
+      uGroundColor:  { value: new THREE.Color(0.46, 0.43, 0.40) },
       uSpecRPower:   { value: 52.0 },
       uSpecTrtPower: { value: 18.0 },
       uMedulla:      { value: 0.64 },
-      uRootAoDark:   { value: 0.34 },
-      uRootSatBoost: { value: 0.45 },
+      uRootAoDark:   { value: 0.30 },
+      uRootSatBoost: { value: 0.40 },
       uClumpTiling:  { value: 38.0 },
     };
 
@@ -1246,8 +1254,7 @@
     };
   }
 
-  // Cat_FurCards Material: Cycles-baked fur_card_atlas.png + coatTex + unflipped transferred skin normals
-  // + post-skin gravity/inertia + silky pale inner-ear tint + matte velvet shading (zero glossy scales on dark tails!)
+  // Cat_FurCards Material: Cycles-baked fur_card_atlas.png + coatTex + backface-safe normals + geometric edge-soft fade!
   function createFurCardMaterial(THREE, opts) {
     const o = opts && typeof opts === "object" ? opts : {};
     const coatUvKey = o.coatUvKey || "uv1";
@@ -1267,7 +1274,7 @@
     const mat = new THREE.MeshLambertMaterial({
       map: o.furCardAtlasTex || null,
       transparent: !o.useCutoutPass,
-      alphaTest: o.useCutoutPass ? 0.36 : 0.04,
+      alphaTest: o.useCutoutPass ? 0.36 : 0.06,
       depthWrite: Boolean(o.useCutoutPass),
       side: THREE.DoubleSide,
     });
@@ -1275,7 +1282,7 @@
       mat.alphaToCoverage = !o.isSoftwareGl;
     }
     mat.userData.uniforms = uniforms;
-    mat.customProgramCacheKey = () => "cat_v4_fur_cards_velvet_" + coatUvKey + "_" + (zoneKey ? "z" : "nz");
+    mat.customProgramCacheKey = () => "cat_v4_fur_cards_velvet4_" + coatUvKey + "_" + (zoneKey ? "z" : "nz");
 
     mat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms);
@@ -1290,7 +1297,8 @@
            varying vec2 vCoatUv;
            varying vec3 vCardZone;
            varying vec3 vCardWorldPos;
-           varying vec3 vCardWorldN;\n`
+           varying vec3 vCardWorldN;
+           varying float vIsCheekCard;\n`
         + shader.vertexShader;
 
       shader.vertexShader = shader.vertexShader.replace(
@@ -1298,6 +1306,7 @@
         `vCardUv = uv;
          vCoatUv = ${coatUvKey};
          vCardZone = ${zoneKey ? zoneKey : "vec3(1.0, 0.0, 0.0)"};
+         vIsCheekCard = smoothstep(0.275, 0.315, position.y) * smoothstep(0.10, 0.16, position.z);
          float tipW = clamp(1.0 - uv.y, 0.0, 1.0);
          float tipW2 = tipW * tipW;
          vec4 wpCard = modelMatrix * vec4(transformed, 1.0);
@@ -1321,53 +1330,64 @@
          varying vec2 vCoatUv;
          varying vec3 vCardZone;
          varying vec3 vCardWorldPos;
-         varying vec3 vCardWorldN;\n`
+         varying vec3 vCardWorldN;
+         varying float vIsCheekCard;\n`
         + shader.fragmentShader;
 
+      // Backface-safe normal (prevents black ear-tuft & forehead cards on back-facing quads!)
       shader.fragmentShader = shader.fragmentShader.replace(
         "#include <normal_fragment_begin>",
         `#include <normal_fragment_begin>
-         normal = normalize(vNormal);`
+         normal = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);`
       );
 
       shader.fragmentShader = shader.fragmentShader.replace(
         "#include <map_fragment>",
         `float rootToTip = clamp(1.0 - vCardUv.y, 0.0, 1.0);
-         float zLen = dot(vCardZone, uCardZones);
+         float cheekTrim = mix(1.0, 0.44, vIsCheekCard * clamp(vCardZone.y, 0.0, 1.0));
+         float zLen = dot(vCardZone, uCardZones) * cheekTrim;
          if (zLen < 0.08 || rootToTip > max(zLen, 0.08)) discard;
-         float uTip = clamp(rootToTip / max(zLen, 0.08), 0.0, 0.995);
+         float uTip = clamp(rootToTip / max(zLen, 0.08), 1e-4, 0.995);
          vec2 sampleUv = vec2(vCardUv.x, 1.0 - uTip);
          vec4 atlasS = texture2D(map, sampleUv);
-         if (atlasS.a < 0.05) discard;
+         if (atlasS.a < 0.08) discard;
+
+         vec3 vdCard = normalize(cameraPosition - vCardWorldPos);
+         // Geometric edge-soft fade (kills razor-thin dark edge-on quad lines on forehead & ears!)
+         vec3 geoCross = cross(dFdx(vCardWorldPos), dFdy(vCardWorldPos));
+         float geoLen = length(geoCross);
+         vec3 geoN = geoLen > 1e-7 ? (geoCross / geoLen) : normalize(vCardWorldN);
+         float edgeSoft = smoothstep(0.14, 0.38, abs(dot(geoN, vdCard)));
+         if (edgeSoft < 0.04) discard;
 
          vec3 coatCol = texture2D(uCoatTex, vCoatUv).rgb;
          float cardAo = texture2D(uRootAoTex, vCoatUv).r;
          float earMask = clamp(vCardZone.x, 0.0, 1.0);
-         coatCol = mix(coatCol, vec3(0.88, 0.84, 0.79), earMask * 0.58);
+         coatCol = mix(coatCol, vec3(0.84, 0.81, 0.77), earMask * 0.46);
 
-         // Smooth luminous shading matching Cat_Body seamlessly (zero dark chest triangles or tail blotches!)
-         float rootShade = mix(0.95, 1.06, pow(uTip, 0.85)) * mix(0.88, 1.0, cardAo) * mix(0.92, 1.05, atlasS.r);
+         // Clean non-darkening velvet shading (strictly NaN-free!)
+         float rootShade = mix(0.96, 1.06, pow(uTip, 0.85)) * mix(0.92, 1.0, cardAo);
          float zoneFade = smoothstep(0.08, 0.34, zLen);
 
-         vec3 vdCard = normalize(cameraPosition - vCardWorldPos);
-         float silCard = clamp(1.0 - abs(dot(normalize(vCardWorldN), vdCard)), 0.0, 1.0);
          float tailW = clamp(vCardZone.z, 0.0, 1.0);
-         float alphaW = mix(mix(0.22, 0.72, smoothstep(0.14, 0.68, silCard)), 0.60, tailW);
+         float alphaW = mix(mix(0.32, 0.76, edgeSoft), 0.68, tailW);
+         alphaW *= mix(1.0, 0.56, vIsCheekCard * clamp(vCardZone.y, 0.0, 1.0));
+         alphaW *= mix(1.0, 0.34, earMask);
 
-         diffuseColor = vec4(coatCol * rootShade, atlasS.a * zoneFade * alphaW * 0.82);`
+         diffuseColor = vec4(coatCol * rootShade, atlasS.a * zoneFade * alphaW * 0.84);`
       );
 
       shader.fragmentShader = shader.fragmentShader.replace(
         "#include <lights_fragment_end>",
         `#include <lights_fragment_end>
          {
-           vec3 nC = normalize(vCardWorldN);
+           vec3 nC = normalize(vCardWorldN) * (gl_FrontFacing ? 1.0 : -1.0);
            vec3 vC = normalize(cameraPosition - vCardWorldPos);
            vec3 lC = normalize(uSunDir);
-           // Match Cat_Body studio IBL + sheen bounce on shadow-facing white chest ruffs!
-           reflectedLight.indirectDiffuse += diffuseColor.rgb * (vec3(0.30, 0.28, 0.26) + uSunColor * 0.14);
-           float backT = pow(clamp(dot(vC, normalize(-lC + nC * 0.35)), 0.0, 1.0), 3.2);
-           float silR = pow(1.0 - abs(dot(nC, vC)), 2.2);
+           // Match Cat_Body studio IBL + sheen bounce seamlessly on white chest ruffs & silky ear tufts!
+           reflectedLight.indirectDiffuse += diffuseColor.rgb * (vec3(0.42, 0.40, 0.38) + uSunColor * 0.18);
+           float backT = pow(clamp(dot(vC, normalize(-lC + nC * 0.35)), 1e-4, 1.0), 3.2);
+           float silR = pow(clamp(1.0 - abs(dot(nC, vC)), 1e-4, 1.0), 2.2);
            reflectedLight.directDiffuse += uSunColor * diffuseColor.rgb * backT * silR * 0.22;
          }`
       );

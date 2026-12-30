@@ -760,6 +760,25 @@
       this._ambientLux = clamp(Number(lux), 0.05, 1.5);
     }
 
+    resetMood() {
+      this._stimLoad = 0;
+      this._overstimStage = 0;
+      this._bellySwatTimer = 0;
+      this._pawPullTimer = 0;
+      this._disengageTimer = 0;
+      this._skinRippleAmp = 0;
+      this._petDragActive = false;
+      this._petAfterglowS = 0;
+      this._elevatorButt = 0;
+      this._lastWarningCue = "";
+      this._earL.pitch.pos = this._earL.pitch.vel = 0;
+      this._earL.swivel.pos = 10; this._earL.swivel.vel = 0;
+      this._earL.splay.pos = 0; this._earL.splay.vel = 0;
+      this._earR.pitch.pos = this._earR.pitch.vel = 0;
+      this._earR.swivel.pos = 10; this._earR.swivel.vel = 0;
+      this._earR.splay.pos = 0; this._earR.splay.vel = 0;
+    }
+
     setPositionAndYaw(x, z, yawRad) {
       const g = this.sampleGroundY(x, z);
       this._catPos.set(x, g.y, z);
@@ -772,6 +791,17 @@
       this._springEye.vel = this._springHead.vel = this._springChest.vel = this._springPelvis.vel = 0;
       this._speedSpring.pos = this._speedSpring.vel = 0;
       this._bankSpring.pos = this._bankSpring.vel = 0;
+      this._sternumSpring.pos = this._sternumSpring.vel = 0;
+      this._pitchSpring.pos = this._pitchSpring.vel = 0;
+      this._headPitchSpring.pos = this._headPitchSpring.vel = 0;
+      this._headRollSpring.pos = this._headRollSpring.vel = 0;
+      this._gazeSlot = "RestNeutral";
+      this._gazeDwell = 3.2;
+      this._gazeTargetWorld.set(x + Math.sin(this._catYaw) * 1.2, g.y + 0.34, z + Math.cos(this._catYaw) * 1.2);
+      this._acousticStim = null;
+      this._prevGazeYaw = 0;
+      this._prevGazePitch = 0;
+      this._orientPulse = 0;
       this._hasMoveTarget = false;
       this._hermitePath = null;
       this._locoState = "IDLE_SETTLED";
@@ -1869,9 +1899,9 @@
       stepCritDamped(this._bankSpring, phiRaw, 7.5, dt);
       this._bankAngleRad = this._bankSpring.pos;
 
-      // Tight-fold dorsal arch & accel/brake pitch
-      const foldArch = -clamp((Math.abs(dSpine) - 0.45) / 1.15, 0, 1) * 0.14;
-      const accelPitch = this._pitchSpring.pos;
+      // Tight-fold dorsal arch & accel/brake pitch (kept gentle so paws never dip below rug!)
+      const foldArch = -clamp((Math.abs(dSpine) - 0.50) / 1.20, 0, 1) * 0.065;
+      const accelPitch = this._pitchSpring.pos * 0.65;
 
       // Distribute across Pelvis -> Spine1 -> Spine2 -> Spine3 -> Chest (exact v4 weights sum to 1.00!)
       const hasSpine3 = this.boneIndex["Spine3"] !== undefined;
@@ -1884,18 +1914,20 @@
       const waveAmp = clamp(vFwd / Math.max(0.1, bf.natSpeed), 0, 1) * 2.4 * DEG2RAD;
       const gWave = (idx) => waveAmp * Math.sin(TWO_PI * this._gaitPhase - 0.55 * idx);
 
-      // Pelvis CoM lateral shift toward inside turn paw + subtle sternum impact dip
-      const comLatX = turnSign * clamp(0.016 * (Math.abs(dSpine) / 1.2 + Math.abs(aLat) / 2.0), 0, 0.020);
-      this._addBoneLocalPos("Pelvis", comLatX, this._sternumSpring.pos * 0.45, 0);
-      this._mulBoneLocalRot("Pelvis", 0, this._bankAngleRad * 0.25, 0);
+      // Pelvis CoM lateral shift toward inside turn paw + subtle bank lift compensation
+      const comLatX = turnSign * clamp(0.014 * (Math.abs(dSpine) / 1.2 + Math.abs(aLat) / 2.0), 0, 0.018);
+      const bankLiftY = Math.abs(this._bankAngleRad) * 0.036;
+      const safeSternumY = clamp(this._sternumSpring.pos, -0.003, 0.006);
+      this._addBoneLocalPos("Pelvis", comLatX, safeSternumY * 0.35 + bankLiftY, 0);
+      this._mulBoneLocalRot("Pelvis", 0, this._bankAngleRad * 0.14, 0);
 
-      this._mulBoneLocalRot("Spine1", foldArch * 0.30 + accelPitch * 0.25, this._bankAngleRad * 0.12, dSpine * wS1 + gWave(0));
-      this._mulBoneLocalRot("Spine2", foldArch * 0.45 + accelPitch * 0.35, this._bankAngleRad * 0.18, dSpine * wS2 + gWave(1));
+      this._mulBoneLocalRot("Spine1", foldArch * 0.30 + accelPitch * 0.25, this._bankAngleRad * 0.14, dSpine * wS1 + gWave(0));
+      this._mulBoneLocalRot("Spine2", foldArch * 0.45 + accelPitch * 0.35, this._bankAngleRad * 0.20, dSpine * wS2 + gWave(1));
       if (hasSpine3) {
-        this._mulBoneLocalRot("Spine3", foldArch * 0.35 + accelPitch * 0.25, this._bankAngleRad * 0.22, dSpine * wS3 + gWave(2));
+        this._mulBoneLocalRot("Spine3", foldArch * 0.35 + accelPitch * 0.25, this._bankAngleRad * 0.24, dSpine * wS3 + gWave(2));
       }
-      this._mulBoneLocalRot("Chest", -foldArch * 0.25 + accelPitch * 0.35, this._bankAngleRad * 0.48, dSpine * wCh + gWave(3));
-      this._addBoneLocalPos("Chest", 0, this._sternumSpring.pos, 0);
+      this._mulBoneLocalRot("Chest", -foldArch * 0.25 + accelPitch * 0.35, this._bankAngleRad * 0.42, dSpine * wCh + gWave(3));
+      this._addBoneLocalPos("Chest", 0, safeSternumY, 0);
 
       // Keep prevChestVel referenced cleanly for tail angular accel
       this._chestAngularAccel = (this._springChest.vel - prevChestVel) / dt;
@@ -2271,18 +2303,15 @@
       stepEar(this._earR, tgtRPitch, tgtRSwivel, tgtRSplay);
 
       // Exact mirrored signs: Ear_L (+swivel_y, -splay_z), Ear_R (-swivel_y, +splay_z)
-      this._mulBoneLocalRot(
-        "Ear_L",
-        (this._earL.pitch.pos + flickLP) * DEG2RAD,
-        (this._earL.swivel.pos + flickLY) * DEG2RAD,
-        -(this._earL.splay.pos + flickLZ) * DEG2RAD
-      );
-      this._mulBoneLocalRot(
-        "Ear_R",
-        (this._earR.pitch.pos + flickRP) * DEG2RAD,
-        -(this._earR.swivel.pos + flickRY) * DEG2RAD,
-        (this._earR.splay.pos + flickRZ) * DEG2RAD
-      );
+      // Clamped to realistic feline pinna range (prevents flat Yoda-ear fold even at Stage 6!)
+      const lP = clamp(this._earL.pitch.pos + flickLP, -22, 14) * DEG2RAD;
+      const lY = clamp(this._earL.swivel.pos + flickLY, -10, 58) * DEG2RAD;
+      const lZ = -clamp(this._earL.splay.pos + flickLZ, -12, 28) * DEG2RAD;
+      const rP = clamp(this._earR.pitch.pos + flickRP, -22, 14) * DEG2RAD;
+      const rY = -clamp(this._earR.swivel.pos + flickRY, -10, 58) * DEG2RAD;
+      const rZ = clamp(this._earR.splay.pos + flickRZ, -12, 28) * DEG2RAD;
+      this._mulBoneLocalRot("Ear_L", lP, lY, lZ);
+      this._mulBoneLocalRot("Ear_R", rP, rY, rZ);
     }
 
     // ── STAGE 6: 7-Joint Spring-Chain Emotional Tail Solver + Strict y >= 0.015 Floor Clamp ──

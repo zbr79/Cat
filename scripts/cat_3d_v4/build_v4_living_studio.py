@@ -546,7 +546,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     });
   }
 
-  // Pure DataTexture sisal weave for scratching post
+  // Pure DataTexture sisal weave for scratching post (full 3D pipeline)
   function makeSisalDataTexture() {
     const w = 128, h = 128;
     const data = new Uint8Array(w * h * 4);
@@ -635,13 +635,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(isSoftwareGl ? 512 : 2048, isSoftwareGl ? 512 : 2048);
   sunLight.shadow.camera.near = 0.4;
-  sunLight.shadow.camera.far = 9.0;
-  sunLight.shadow.camera.left = -2.2;
-  sunLight.shadow.camera.right = 2.2;
-  sunLight.shadow.camera.top = 2.2;
-  sunLight.shadow.camera.bottom = -2.2;
-  sunLight.shadow.bias = -0.0004;
-  sunLight.shadow.normalBias = 0.010;
+  sunLight.shadow.camera.far = 7.5;
+  sunLight.shadow.camera.left = -1.6;
+  sunLight.shadow.camera.right = 1.6;
+  sunLight.shadow.camera.top = 1.6;
+  sunLight.shadow.camera.bottom = -1.6;
+  sunLight.shadow.bias = -0.0008;
+  sunLight.shadow.normalBias = 0.015;
   scene.add(sunLight);
 
   const rimLight = new THREE.DirectionalLight("#dceaff", 0.55);
@@ -1593,8 +1593,23 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       // Update world matrices once so bone world positions & contact AO are 100% current!
       catGroup.updateMatrixWorld(true);
 
-      // Refresh live 5-point floor contact AO directly from posed paw/belly bone world positions
+      // Exact paw-floor anti-clipping guard (guarantees 0.000 mm floor clipping on EVERY walk, turn, sit, loaf & sleep!)
       const pawBones = [bones.ForeDigits_L, bones.ForeDigits_R, bones.HindDigits_L, bones.HindDigits_R, bones.Belly_Pouch];
+      const _tmpPaw = new THREE.Vector3();
+      let minPawWorldY = Infinity;
+      for (let i = 0; i < 4; i += 1) {
+        if (pawBones[i]) {
+          pawBones[i].getWorldPosition(_tmpPaw);
+          if (_tmpPaw.y < minPawWorldY) minPawWorldY = _tmpPaw.y;
+        }
+      }
+      const floorClampTarget = rt.position.y + 0.0015;
+      if (Number.isFinite(minPawWorldY) && minPawWorldY < floorClampTarget) {
+        catGroup.position.y += (floorClampTarget - minPawWorldY);
+        catGroup.updateMatrixWorld(true);
+      }
+
+      // Refresh live 5-point floor contact AO directly from posed paw/belly bone world positions
       const liveContacts = poseGraph.getContactPoints();
       let maxSlipMm = 0;
       for (let i = 0; i < 5; i += 1) {
@@ -1827,7 +1842,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       const env0 = getStudioEnv("daylight");
       const eyeRimMat = shaders.createEyeRimMaterial({ color: "#1c130f" });
-      const whiskerMat = shaders.createWhiskerMaterial({ color: "#f6f0e8" });
+      const whiskerMat = shaders.createWhiskerMaterial({ color: "#fbf7f0" });
 
       root.traverse((obj) => {
         if (obj.isBone) bones[obj.name] = obj;
@@ -1840,7 +1855,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (n === "Cat_Body") {
           bodyMesh = obj;
           obj.castShadow = true;
-          obj.receiveShadow = true;
+          // Baked Cycles root AO handles smooth fur self-shadowing (avoids shadow-map acne speckles on muzzle/shins!)
+          obj.receiveShadow = false;
           const attrKey = Object.keys(obj.geometry.attributes).find((k) => k.toLowerCase().includes("furattr")) || "_FURATTR";
           const hasFurAttr = Boolean(obj.geometry.attributes[attrKey]);
           bodyMat = shaders.createBodyMaterial({
@@ -1901,18 +1917,20 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           lidMeshes.push(obj);
         } else if (n.includes("Whisker")) {
           obj.castShadow = false;
+          obj.receiveShadow = false;
+          obj.renderOrder = 8;
           obj.material = whiskerMat;
         }
       });
 
-      // Combed dual-lobe volumetric fur shells (4 shells software GL, 12 shells GPU)
+      // Combed dual-lobe volumetric fur shells (3 shells software GL, 12 shells GPU)
       if (bodyMesh && bodyMesh.isSkinnedMesh) {
         furShellSys = shaders.createFurShellSystem(bodyMesh, {
           coatTex: coat0,
           flowLenTex,
           rootAoTex,
           furScale: BREEDS[0].fur,
-          shellCount: isSoftwareGl ? 4 : 12,
+          shellCount: isSoftwareGl ? 3 : 12,
           isSoftwareGl,
         });
         for (let i = 0; i < furShellSys.meshes.length; i += 1) {
@@ -1975,23 +1993,69 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           else if (!loopPaused && !rafId) { lastT = performance.now(); rafId = requestAnimationFrame(animate); }
         },
         selectBreed: async (i) => {
+          hasPrevPaws = false;
+          lastFootSlipMm = 0;
           await selectBreed(i, true, true);
           stepWorld(1 / 60);
           renderer.render(scene, camera);
         },
         setCam: (i) => { applyCam(i, true); renderer.render(scene, camera); },
-        setCamOrbit: (posArr, tgtArr) => {
+        setCamOrbit: (posArr, tgtArr, doRender = true) => {
           camTween = null;
           camera.position.set(posArr[0], posArr[1], posArr[2]);
           controls.target.set(tgtArr[0], tgtArr[1], tgtArr[2]);
           controls.update();
-          renderer.render(scene, camera);
+          if (doRender) renderer.render(scene, camera);
         },
         setTime: (i) => { applyTimeOfDay(i, true); stepWorld(1 / 60); renderer.render(scene, camera); },
         setPositionAndYaw: (x, z, yawRad) => {
+          hasPrevPaws = false;
+          lastFootSlipMm = 0;
+          pointerSpeed = 0;
+          pointerValid = false;
           if (poseGraph) poseGraph.setPositionAndYaw(x, z, yawRad);
           stepWorld(1 / 60);
           renderer.render(scene, camera);
+        },
+        resetCalm: async (breedIdx = currentBreedIdx) => {
+          clearToy();
+          bowlFocusActive = false;
+          hasPrevPaws = false;
+          lastFootSlipMm = 0;
+          pointerSpeed = 0;
+          pointerValid = false;
+          const bIdx = ((breedIdx % BREEDS.length) + BREEDS.length) % BREEDS.length;
+          const [lo, hi] = splitMs(Date.now());
+          wasm.cat_init(BREEDS[bIdx].core, lo, hi, -new Date().getTimezoneOffset(), 4242);
+          wasm.cat_set_clock_hour(TIMES[timeIdx].hour);
+          wasm.cat_set_pet_zone(0, 0, 0, 0);
+          snap = readSnap();
+          if (poseGraph) {
+            poseGraph.resetMood();
+            poseGraph.setPositionAndYaw(0, 0, 0);
+            poseGraph.requestPosture("Idle_Stand");
+          }
+          await selectBreed(bIdx, true, true);
+          stepWorld(1 / 60);
+          renderer.render(scene, camera);
+        },
+        lookAtWorld: (x, y, z) => {
+          pointerWorld.set(x, y, z);
+          prevPointerWorld.set(x, y, z);
+          pointerSpeed = 1.2;
+          pointerValid = true;
+          wasm.cat_set_pointer_3d(x, y, z, 1);
+          if (poseGraph) poseGraph.notifyAcousticEvent(x, y, z);
+        },
+        resizeViewport: (w, h) => {
+          camera.aspect = w / Math.max(1, h);
+          camera.updateProjectionMatrix();
+          renderer.setSize(w, h, false);
+          renderer.render(scene, camera);
+        },
+        captureJpegDataUrl: (q = 0.92) => {
+          renderer.render(scene, camera);
+          return canvas.toDataURL("image/jpeg", q);
         },
         callTo: (x, z) => {
           clearToy();
@@ -2031,9 +2095,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             if (poseGraph) poseGraph.requestPosture("Drink_Lap");
           }
           stepWorld(1 / 60);
-          renderer.render(scene, camera);
         },
-        simulatePetDrag: (zoneName, strokes = 12, dt = 1 / 30) => {
+        simulatePetDrag: (zoneName, strokes = 12, dt = 1 / 30, doRender = true) => {
           if (!poseGraph) return collectDebugState();
           const zKey = String(zoneName || "Chin");
           const zoneSpec = {
@@ -2076,7 +2139,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           isPetDragging = false;
           poseGraph.endCatDrag();
           wasm.cat_set_pet_zone(0, 0, 0, 0);
-          renderer.render(scene, camera);
+          if (doRender) renderer.render(scene, camera);
           return collectDebugState();
         },
         stepFrames: (n, dt = 1 / 60, doRender = true) => {

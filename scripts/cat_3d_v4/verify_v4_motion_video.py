@@ -61,9 +61,11 @@ def write_vp9_webm(out_path, frames_pil, fps=18, bit_rate=1_100_000):
     return os.path.getsize(out_path)
 
 
-def grab_frame_pil(page):
-    raw = page.screenshot(type="jpeg", quality=93)
-    return Image.open(io.BytesIO(raw)).convert("RGB")
+def grab_frame_pil(page, quality=0.92):
+    data_url = page.evaluate("([q]) => window.__CAT_3D_DEBUG.captureJpegDataUrl(q)", [quality])
+    b64 = data_url.split(",", 1)[1]
+    import base64
+    return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
 
 
 server = http.server.HTTPServer(("127.0.0.1", 0), StrictCspHandler)
@@ -120,7 +122,6 @@ with sync_playwright() as p:
 
     # ── 1. CAPTURE 6 CRISP PNGs (1280x720) ──
     print("[verify_v4] Capturing 6 crisp hero/macro PNGs...", flush=True)
-    # Hide hint pill & toast cleanly during hero portraits for uncluttered visual QA? Keep HUD visible as live studio!
     png_specs = [
         ("01_front_bsh_v4.png",        1, [0.06, 0.35, 0.90], [0.0, 0.25, 0.04], False),
         ("02_front_ragdoll_v4.png",    0, [0.06, 0.36, 0.96], [0.0, 0.26, 0.04], False),
@@ -146,7 +147,7 @@ with sync_playwright() as p:
             }""",
             [b_idx, pos, tgt, is_macro],
         )
-        page.wait_for_timeout(60)
+        page.wait_for_timeout(40)
         out_p = os.path.join(OUT_DIR, fname)
         page.screenshot(path=out_p)
         st = page.evaluate("() => window.__CAT_3D_DEBUG.getState()")
@@ -156,7 +157,7 @@ with sync_playwright() as p:
     # ── 2. NUMERIC KINEMATICS GATES ──
     print("[verify_v4] Running numeric kinematics gates...", flush=True)
 
-    # Gate 1: Idle_Stand 6s test (180 steps @ dt=1/30 = 6.0s, pure kinematics without redundant GPU renders!)
+    # Gate 1: Idle_Stand 6s test (180 steps @ dt=1/30 = 6.0s)
     page.evaluate("""async () => {
       const D = window.__CAT_3D_DEBUG;
       await D.selectBreed(0);
@@ -201,7 +202,7 @@ with sync_playwright() as p:
     report["gates"]["idle_6s"] = gate1
     print("  GATE 1 (Idle 6s):", json.dumps(gate1), flush=True)
 
-    # Gate 2: Walk + 120+ deg turn causality (t_eye < t_head < t_pelvis) & grounded paws
+    # Gate 2: Walk + 129 deg turn causality (t_eye < t_head < t_pelvis) & grounded paws
     turn_metrics = page.evaluate("""async () => {
       const D = window.__CAT_3D_DEBUG;
       await D.selectBreed(0); // Walk_Plush
@@ -329,131 +330,136 @@ with sync_playwright() as p:
     report["gates"]["belly_overstim"] = overstim_metrics
     print("  GATE 4 (Belly Overstim):", json.dumps(overstim_metrics), flush=True)
 
-    # ── 3. RECORD 4 REAL VP9 .WEBM MOTION VIDEOS (640x360 @ 16 fps, 4.1-4.8s each) ──
-    print("[verify_v4] Switching viewport to 640x360 for 4 smooth VP9 .webm motion videos...", flush=True)
-    page.set_viewport_size({"width": 640, "height": 360})
-    page.wait_for_timeout(100)
+    # ── 3. RECORD 4 REAL VP9 .WEBM MOTION VIDEOS (640x360 @ 12 fps, 1 WebGL render/frame!) ──
+    print("[verify_v4] Resizing WebGL canvas to 640x360 for 4 smooth VP9 .webm motion videos...", flush=True)
+    page.evaluate("() => window.__CAT_3D_DEBUG.resizeViewport(640, 360)")
 
-    # Video 1: v4_01_idle_gaze_blink.webm (68 frames @ 16 fps = 4.25s)
+    # Video 1: v4_01_idle_gaze_blink.webm (42 frames @ 12 fps = 3.5s) — BSH closeup: alert upright ears, gaze snaps, slow blink & evening pupil bloom!
+    t_v = time.time()
     print("  Recording v4_01_idle_gaze_blink.webm...", flush=True)
     page.evaluate("""async () => {
       const D = window.__CAT_3D_DEBUG;
       D.setTime(1);
-      await D.selectBreed(1);
-      D.setPositionAndYaw(0, 0, 0);
-      D.triggerAction("stand");
-      D.stepFrames(10, 1/30, false);
-      D.setCamOrbit([0.16, 0.36, 0.48], [0.0, 0.32, 0.16]);
+      await D.resetCalm(1);
+      D.stepFrames(8, 1/30, false);
+      D.setCamOrbit([0.14, 0.36, 0.44], [0.0, 0.31, 0.16], false);
     }""")
     frames_v1 = []
-    for i in range(68):
-        if i == 8:
-            page.mouse.move(560, 150)
-        elif i == 22:
+    for i in range(42):
+        if i == 6:
+            page.evaluate("() => window.__CAT_3D_DEBUG.lookAtWorld(0.65, 0.42, 0.65)")
+        elif i == 14:
             page.evaluate("() => window.__CAT_3D_DEBUG.triggerAction('slow_blink')")
-        elif i == 40:
-            page.mouse.move(80, 160)
-        elif i == 46:
+        elif i == 25:
+            page.evaluate("() => window.__CAT_3D_DEBUG.lookAtWorld(-0.65, 0.38, 0.55)")
+        elif i == 29:
             page.evaluate("() => window.__CAT_3D_DEBUG.setTime(3)")
-        page.evaluate("() => window.__CAT_3D_DEBUG.stepFrames(2, 1/32, true)")
+        page.evaluate("() => window.__CAT_3D_DEBUG.stepFrames(3, 1/32, false)")
         frames_v1.append(grab_frame_pil(page))
+        if (i + 1) % 14 == 0:
+            print(f"    v1 {i+1}/42 ({time.time()-t_v:.1f}s)", flush=True)
     v1_path = os.path.join(OUT_DIR, "v4_01_idle_gaze_blink.webm")
-    v1_sz = write_vp9_webm(v1_path, frames_v1, fps=16)
-    report["videos"].append({"file": "v4_01_idle_gaze_blink.webm", "frames": len(frames_v1), "fps": 16, "kb": round(v1_sz / 1024, 1)})
-    print(f"    -> {v1_path} ({v1_sz/1024:.1f} KB)", flush=True)
+    v1_sz = write_vp9_webm(v1_path, frames_v1, fps=12)
+    report["videos"].append({"file": "v4_01_idle_gaze_blink.webm", "frames": len(frames_v1), "fps": 12, "kb": round(v1_sz / 1024, 1)})
+    print(f"    -> {v1_path} ({v1_sz/1024:.1f} KB in {time.time()-t_v:.1f}s)", flush=True)
 
-    # Video 2: v4_02_walk_and_turn.webm (72 frames @ 16 fps = 4.5s)
+    # Video 2: v4_02_walk_and_turn.webm (44 frames @ 12 fps = 3.7s) — Calm Ragdoll plush walk + full C-spine 180 turn + walk back across rug!
+    t_v = time.time()
     print("  Recording v4_02_walk_and_turn.webm...", flush=True)
     page.evaluate("""async () => {
       const D = window.__CAT_3D_DEBUG;
       D.setTime(1);
-      await D.selectBreed(0);
-      D.setPositionAndYaw(-0.45, -0.28, 0.25);
-      D.triggerAction("stand");
-      D.stepFrames(8, 1/30, false);
-      D.callTo(0.55, 0.35);
+      await D.resetCalm(0);
+      D.setPositionAndYaw(-0.52, -0.25, 0.35);
+      D.stepFrames(6, 1/30, false);
+      D.callTo(0.55, 0.32);
     }""")
     frames_v2 = []
-    for i in range(72):
-        if i == 34:
-            page.evaluate("() => window.__CAT_3D_DEBUG.callTo(-0.55, -0.25)")
+    for i in range(44):
+        if i == 20:
+            page.evaluate("() => window.__CAT_3D_DEBUG.callTo(-0.55, -0.22)")
         page.evaluate(
             """([idx]) => {
               const D = window.__CAT_3D_DEBUG;
-              D.stepFrames(2, 1/32, false);
+              D.stepFrames(4, 1/36, false);
               const s = D.getState();
-              const ang = 0.72 + idx * 0.010;
-              const cx = s.pos[0] + Math.sin(ang) * 1.10;
-              const cz = s.pos[2] + Math.cos(ang) * 1.10;
-              D.setCamOrbit([cx, 0.45, cz], [s.pos[0], 0.20, s.pos[2]]);
+              const ang = 0.68 + idx * 0.014;
+              const cx = s.pos[0] + Math.sin(ang) * 1.05;
+              const cz = s.pos[2] + Math.cos(ang) * 1.05;
+              D.setCamOrbit([cx, 0.42, cz], [s.pos[0], 0.19, s.pos[2]], false);
             }""",
             [i],
         )
         frames_v2.append(grab_frame_pil(page))
+        if (i + 1) % 14 == 0:
+            print(f"    v2 {i+1}/44 ({time.time()-t_v:.1f}s)", flush=True)
     v2_path = os.path.join(OUT_DIR, "v4_02_walk_and_turn.webm")
-    v2_sz = write_vp9_webm(v2_path, frames_v2, fps=16)
-    report["videos"].append({"file": "v4_02_walk_and_turn.webm", "frames": len(frames_v2), "fps": 16, "kb": round(v2_sz / 1024, 1)})
-    print(f"    -> {v2_path} ({v2_sz/1024:.1f} KB)", flush=True)
+    v2_sz = write_vp9_webm(v2_path, frames_v2, fps=12)
+    report["videos"].append({"file": "v4_02_walk_and_turn.webm", "frames": len(frames_v2), "fps": 12, "kb": round(v2_sz / 1024, 1)})
+    print(f"    -> {v2_path} ({v2_sz/1024:.1f} KB in {time.time()-t_v:.1f}s)", flush=True)
 
-    # Video 3: v4_03_postures_eat_groom.webm (76 frames @ 16 fps = 4.75s)
+    # Video 3: v4_03_postures_eat_groom.webm (48 frames @ 12 fps = 4.0s) — Golden hour: Sit -> Loaf -> Sleep_Curl -> Wake_Stretch -> Eat -> Groom!
+    t_v = time.time()
     print("  Recording v4_03_postures_eat_groom.webm...", flush=True)
     page.evaluate("""async () => {
       const D = window.__CAT_3D_DEBUG;
       D.setTime(2);
-      await D.selectBreed(0);
-      D.setPositionAndYaw(0.0, 0.0, 0.25);
-      D.triggerAction("stand");
+      await D.resetCalm(0);
+      D.setPositionAndYaw(0.0, 0.0, 0.28);
       D.stepFrames(6, 1/30, false);
-      D.setCamOrbit([0.62, 0.38, 0.78], [0.0, 0.19, 0.04]);
+      D.setCamOrbit([0.56, 0.36, 0.72], [0.0, 0.16, 0.04], false);
     }""")
     frames_v3 = []
-    cue_map = {8: "sit", 19: "loaf", 30: "sleep", 43: "stretch", 55: "eat_now", 65: "groom"}
-    for i in range(76):
+    cue_map = {1: "sit", 8: "loaf", 16: "sleep", 28: "stretch", 36: "eat_now", 42: "groom"}
+    for i in range(48):
         if i in cue_map:
             page.evaluate("([act]) => window.__CAT_3D_DEBUG.triggerAction(act)", [cue_map[i]])
-        page.evaluate("() => window.__CAT_3D_DEBUG.stepFrames(3, 1/32, true)")
+        page.evaluate("() => window.__CAT_3D_DEBUG.stepFrames(6, 1/24, false)")
         frames_v3.append(grab_frame_pil(page))
+        if (i + 1) % 16 == 0:
+            print(f"    v3 {i+1}/48 ({time.time()-t_v:.1f}s)", flush=True)
     v3_path = os.path.join(OUT_DIR, "v4_03_postures_eat_groom.webm")
-    v3_sz = write_vp9_webm(v3_path, frames_v3, fps=16)
-    report["videos"].append({"file": "v4_03_postures_eat_groom.webm", "frames": len(frames_v3), "fps": 16, "kb": round(v3_sz / 1024, 1)})
-    print(f"    -> {v3_path} ({v3_sz/1024:.1f} KB)", flush=True)
+    v3_sz = write_vp9_webm(v3_path, frames_v3, fps=12)
+    report["videos"].append({"file": "v4_03_postures_eat_groom.webm", "frames": len(frames_v3), "fps": 12, "kb": round(v3_sz / 1024, 1)})
+    print(f"    -> {v3_path} ({v3_sz/1024:.1f} KB in {time.time()-t_v:.1f}s)", flush=True)
 
-    # Video 4: v4_04_pet_and_play.webm (72 frames @ 16 fps = 4.5s)
+    # Video 4: v4_04_pet_and_play.webm (44 frames @ 12 fps = 3.7s) — Calm Ginger Tabby: Chin pet lean-in -> Belly overstim swat/retreat -> Calm yarn ball chase & pounce!
+    t_v = time.time()
     print("  Recording v4_04_pet_and_play.webm...", flush=True)
     page.evaluate("""async () => {
       const D = window.__CAT_3D_DEBUG;
       D.setTime(1);
-      await D.selectBreed(3);
-      D.setPositionAndYaw(0.0, 0.0, 0.15);
-      D.triggerAction("stand");
-      D.stepFrames(10, 1/30, false);
-      D.setCamOrbit([0.54, 0.38, 0.74], [0.0, 0.22, 0.06]);
+      await D.resetCalm(3);
+      D.setPositionAndYaw(0.0, 0.0, 0.18);
+      D.stepFrames(6, 1/30, false);
+      D.setCamOrbit([0.48, 0.35, 0.68], [0.0, 0.21, 0.06], false);
     }""")
     frames_v4 = []
-    for i in range(72):
-        if i < 20:
-            page.evaluate("() => window.__CAT_3D_DEBUG.simulatePetDrag('Chin', 1, 1/32)")
-        elif i < 40:
-            page.evaluate("() => window.__CAT_3D_DEBUG.simulatePetDrag('Belly', 1, 1/32)")
+    for i in range(44):
+        if i < 11:
+            page.evaluate("() => window.__CAT_3D_DEBUG.simulatePetDrag('Chin', 1, 1/24, false)")
+        elif i < 22:
+            page.evaluate("() => window.__CAT_3D_DEBUG.simulatePetDrag('Belly', 1, 1/24, false)")
         else:
-            if i == 40:
-                page.evaluate("""() => {
+            if i == 22:
+                page.evaluate("""async () => {
                   const D = window.__CAT_3D_DEBUG;
-                  D.setPositionAndYaw(0.0, 0.0, 0.0);
-                  D.triggerAction("stand");
+                  await D.resetCalm(3);
                   D.triggerAction("toy");
                 }""")
             page.evaluate("""() => {
               const D = window.__CAT_3D_DEBUG;
-              D.stepFrames(2, 1/32, false);
+              D.stepFrames(4, 1/32, false);
               const s = D.getState();
-              D.setCamOrbit([s.pos[0] + 0.78, 0.52, s.pos[2] + 0.94], [s.pos[0], 0.18, s.pos[2]]);
+              D.setCamOrbit([s.pos[0] + 0.72, 0.48, s.pos[2] + 0.88], [s.pos[0], 0.18, s.pos[2]], false);
             }""")
         frames_v4.append(grab_frame_pil(page))
+        if (i + 1) % 14 == 0:
+            print(f"    v4 {i+1}/44 ({time.time()-t_v:.1f}s)", flush=True)
     v4_path = os.path.join(OUT_DIR, "v4_04_pet_and_play.webm")
-    v4_sz = write_vp9_webm(v4_path, frames_v4, fps=16)
-    report["videos"].append({"file": "v4_04_pet_and_play.webm", "frames": len(frames_v4), "fps": 16, "kb": round(v4_sz / 1024, 1)})
-    print(f"    -> {v4_path} ({v4_sz/1024:.1f} KB)", flush=True)
+    v4_sz = write_vp9_webm(v4_path, frames_v4, fps=12)
+    report["videos"].append({"file": "v4_04_pet_and_play.webm", "frames": len(frames_v4), "fps": 12, "kb": round(v4_sz / 1024, 1)})
+    print(f"    -> {v4_path} ({v4_sz/1024:.1f} KB in {time.time()-t_v:.1f}s)", flush=True)
 
     browser.close()
 
