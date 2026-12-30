@@ -49,6 +49,10 @@ const ZERO_GUILT_MAX_HUNGER: f32 = 0.72;
 const ZERO_GUILT_MAX_THIRST: f32 = 0.65;
 const ZERO_GUILT_MIN_TRUST: f32 = 0.15;
 
+const ENTER_OVERSTIM_THRESHOLDS: [f32; 6] = [0.45, 0.58, 0.68, 0.78, 0.87, 0.94];
+const EXIT_OVERSTIM_THRESHOLDS: [f32; 6] = [0.40, 0.53, 0.63, 0.73, 0.82, 0.89];
+const WARINESS_TAU_SECS: f32 = 300.0;
+
 /// Per-tick environmental and behavioral context passed into [`PhysiologyState::step`].
 // ALLOW-GATE: PhysioStepCtx mirrors the required six boolean step flags in the physiology API contract.
 #[allow(clippy::struct_excessive_bools)]
@@ -66,7 +70,7 @@ pub struct PhysioStepCtx {
     pub tray_tidy: f32,
 }
 
-/// Homeostatic drives, affective circumplex, bond, sleep cycle, gut lag, and learned meal routine.
+/// Homeostatic drives, affective circumplex, bond, sleep cycle, gut lag, sulk/wariness, and learned meal routine.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhysiologyState {
     pub hunger: f32,
@@ -84,15 +88,19 @@ pub struct PhysiologyState {
     pub sleep_cycle_secs: f32,
     pub gut_buffer_kcal: f32,
     pub routine_bins: [f32; ROUTINE_BIN_COUNT],
+    pub wariness: f32,
+    pub sulk_timer_s: f32,
+    pub overstim_stage_latched: u8,
 }
 
 impl PhysiologyState {
-    /// Initializes a healthy newly adopted cat calibrated gently to `profile`.
+    /// Initializes a healthy newly adopted cat calibrated to `profile`.
     #[must_use]
     pub fn new_adopted(profile: &BreedBehaviorProfile) -> Self {
         let agreeableness = clamp_unit(profile.agreeableness);
         let neuroticism = clamp_unit(profile.neuroticism);
         let extraversion = clamp_unit(profile.extraversion);
+        let init_trust = clamp_finite(profile.init_trust, 0.15, 0.55, 0.28);
 
         Self {
             hunger: 0.35,
@@ -104,12 +112,15 @@ impl PhysiologyState {
             stimulation_load: 0.0,
             valence: (0.18 + 0.10 * (agreeableness - neuroticism)).clamp(-1.0, 1.0),
             arousal: (0.28 + 0.12 * extraversion + 0.06 * neuroticism).clamp(0.0, 1.0),
-            trust: (0.28 + 0.03 * (agreeableness - neuroticism)).clamp(0.20, 0.36),
+            trust: init_trust,
             affection: (0.22 + 0.03 * (agreeableness - 0.5)).clamp(0.18, 0.26),
             sleep_stage: SleepStage::Awake,
             sleep_cycle_secs: 0.0,
             gut_buffer_kcal: 0.0,
             routine_bins: [ROUTINE_UNIFORM_INIT; ROUTINE_BIN_COUNT],
+            wariness: 0.0,
+            sulk_timer_s: 0.0,
+            overstim_stage_latched: 0,
         }
     }
 
@@ -129,7 +140,55 @@ impl PhysiologyState {
         (base_wave + 0.24 * routine_boost).clamp(0.0, 1.0)
     }
 
-    /// Advances all homeostatic ODEs, ultradian sleep cycling, and affective tracking by `ctx.dt_secs`.
+    /// Computes meal anticipation (`0.0..=1.0`) wired to learned `routine_bins` with a gentle dawn/dusk fallback prior.
+    #[must_use]
+    pub fn meal_window_anticipation(
+        local_hour: f32,
+        routine_bins: &[f32; 48],
+        food_clock: bool,
+    ) -> f32 {
+        let hour = wrap_hour(local_hour);
+        let dawn_dist = circular_hour_distance(hour, 7.5);
+        let dusk_dist = circular_hour_distance(hour, 19.0);
+        let nearest = dawn_dist.min(dusk_dist);
+        let width = if food_clock { 2.1 } else { 1.4 };
+        let bell = (-(nearest * nearest) / (2.0 * width * width)).exp();
+        let prior_floor = if food_clock { 0.34 } else { 0.24 };
+        let fallback_prior = (prior_floor + (1.0 - prior_floor) * bell).clamp(0.0, 1.0);
+
+        let mut excess_mass = 0.0_f32;
+        for &bin in routine_bins {
+            if bin.is_finite() && bin > ROUTINE_UNIFORM_INIT {
+                excess_mass += bin - ROUTINE_UNIFORM_INIT;
+            }
+        }
+        let learned_weight = (excess_mass / 0.85).clamp(0.0, 1.0);
+        if learned_weight <= 1.0e-4 {
+            return fallback_prior;
+        }
+
+        let lead_hours = if food_clock { 0.65 } else { ROUTINE_LEAD_HOURS };
+        let total: f32 = routine_bins
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .sum();
+        let learned_score = if total <= 1.0e-6 {
+            0.0
+        } else {
+            let mean = total / ROUTINE_BIN_COUNT_F32;
+            let now_density = sample_circular_bins(routine_bins, hour);
+            let lead_density = sample_circular_bins(routine_bins, hour + lead_hours);
+            let blended = 0.45 * now_density + 0.55 * lead_density;
+            let ratio_above = ((blended / mean) - 0.85).max(0.0);
+            let floor = if food_clock { 0.16 } else { 0.08 };
+            (floor + (1.0 - floor) * (ratio_above / 3.2).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+        };
+
+        (fallback_prior * (1.0 - learned_weight) + learned_score * learned_weight).clamp(0.0, 1.0)
+    }
+
+    /// Advances all homeostatic ODEs, ultradian sleep cycling, sulk/wariness decay, and affective tracking by `ctx.dt_secs`.
     pub fn step(&mut self, ctx: &PhysioStepCtx, profile: &BreedBehaviorProfile) {
         if !ctx.dt_secs.is_finite() || ctx.dt_secs <= 0.0 {
             return;
@@ -140,15 +199,24 @@ impl PhysiologyState {
         let tray_tidy = clamp_unit(ctx.tray_tidy);
         let agreeableness = clamp_unit(profile.agreeableness);
         let extraversion = clamp_unit(profile.extraversion);
+        let groom_mul = clamp_finite(profile.grooming_freq_mul, 0.75, 2.0, 1.0);
 
         let crepuscular = Self::crepuscular_drive(hour, &self.routine_bins);
         let circ_c = ((crepuscular - 0.43) * 1.8).clamp(-1.0, 1.0);
 
         self.step_caloric_hunger(dt, ctx);
         self.step_thirst(dt, ctx, sunbeam_warmth);
+        self.step_stimulation_and_routine(dt, ctx.is_grooming);
         self.step_sleep(dt, ctx, sunbeam_warmth, extraversion, circ_c);
-        self.step_secondary_drives(dt, ctx, crepuscular, extraversion, agreeableness, tray_tidy);
-        self.step_stimulation_and_routine(dt);
+        self.step_secondary_drives(
+            dt,
+            ctx,
+            crepuscular,
+            extraversion,
+            agreeableness,
+            groom_mul,
+            tray_tidy,
+        );
         self.step_affect(dt, ctx, profile, crepuscular, sunbeam_warmth, tray_tidy);
     }
 
@@ -196,6 +264,8 @@ impl PhysiologyState {
                 self.affection = (self.affection + 0.065 * p).clamp(0.0, 1.0);
                 self.valence = (self.valence + 0.16 * p).clamp(-1.0, 1.0);
                 self.grooming_need = (self.grooming_need + 0.10 * p).clamp(0.0, 1.0);
+                self.wariness = (self.wariness * 0.65).clamp(0.0, 1.0);
+                self.sulk_timer_s = (self.sulk_timer_s * 0.50).max(0.0);
                 self.apply_bowl_ergonomics(bowl_shallow, p, 0.35);
                 deposit_routine_kde(&mut self.routine_bins, hour, 0.4 * p);
             }
@@ -221,12 +291,24 @@ impl PhysiologyState {
         self.valence = (self.valence + valence_delta).clamp(-1.0, 1.0);
     }
 
-    /// Applies tactile petting at `zone` and `speed`, updating bond and `stimulation_load`, and returns `overstim_stage()`.
+    /// Applies tactile petting at `zone` and `speed` assuming with-fur stroke alignment (`dir_dot = 1.0`).
     pub fn apply_pet(
         &mut self,
         dt_secs: f32,
         zone: PetZone,
         speed: f32,
+        profile: &BreedBehaviorProfile,
+    ) -> u8 {
+        self.apply_pet_directed(dt_secs, zone, speed, 1.0, profile)
+    }
+
+    /// Applies tactile petting across all 10 anatomical zones with stroke direction alignment (`dir_dot` in `-1..=1`).
+    pub fn apply_pet_directed(
+        &mut self,
+        dt_secs: f32,
+        zone: PetZone,
+        speed: f32,
+        dir_dot: f32,
         profile: &BreedBehaviorProfile,
     ) -> u8 {
         if !dt_secs.is_finite() || dt_secs <= 0.0 || matches!(zone, PetZone::None) {
@@ -238,25 +320,83 @@ impl PhysiologyState {
         } else {
             0.0
         };
+        let align = if dir_dot.is_finite() {
+            dir_dot.clamp(-1.0, 1.0)
+        } else {
+            1.0
+        };
         let agreeableness = clamp_unit(profile.agreeableness);
         let neuroticism = clamp_unit(profile.neuroticism);
         let prev_stage = self.overstim_stage();
+        let belly_gate = clamp_finite(
+            profile.belly_trust_gate,
+            0.45,
+            0.95,
+            HIGH_TRUST_SENSITIVE_GATE,
+        );
+        let overstim_breed_mul = clamp_finite(profile.overstim_rate_mul, 0.45, 1.45, 1.0);
+        let trust_breed_mul = clamp_finite(profile.trust_gain_mul, 0.60, 1.40, 1.0);
 
         let has_gentle_boundary = profile.quirks.contains(&QuirkTag::GentleBoundary);
         let boundary_mult = if has_gentle_boundary { 1.15 } else { 1.0 };
-        let stim_personality = (1.35 - 0.65 * agreeableness) * boundary_mult;
-        let trust_personality = 1.20 - 0.50 * neuroticism;
+        let stim_personality = (1.35 - 0.65 * agreeableness) * boundary_mult * overstim_breed_mul;
+        let trust_personality = (1.20 - 0.50 * neuroticism) * trust_breed_mul;
 
         let excess_speed = (spd - 0.35).max(0.0);
         let speed_mult = (1.0 + 1.8 * excess_speed * excess_speed).min(8.0);
-        let zone_gain = zone_stim_gain(zone, self.trust);
+        let against_fur = align < -0.25 && spd > 0.08;
+        let grain_mult = if against_fur {
+            if zone == PetZone::Chin { 1.15 } else { 2.35 }
+        } else if align < 0.30 && spd > 0.08 {
+            1.30
+        } else {
+            1.0
+        };
+        let zone_gain = zone_stim_gain(zone, self.trust, belly_gate, spd);
 
-        let stim_delta = BASE_PET_STIM_RATE * zone_gain * stim_personality * speed_mult * dt;
+        let stim_delta =
+            BASE_PET_STIM_RATE * zone_gain * stim_personality * speed_mult * grain_mult * dt;
         self.stimulation_load = (self.stimulation_load + stim_delta).clamp(0.0, 1.0);
 
-        let stage = self.overstim_stage();
-        let gentle_stroke = spd <= 0.85;
+        let stage = self.refresh_overstim_stage();
+        let gentle_stroke = spd <= 0.85 && !against_fur;
+        self.apply_pet_zone_affect(
+            zone,
+            dt,
+            spd,
+            stage,
+            gentle_stroke,
+            against_fur,
+            trust_personality,
+            agreeableness,
+            belly_gate,
+        );
 
+        if prev_stage < 6 && stage == 6 {
+            self.grooming_need = (self.grooming_need + 0.40).clamp(0.0, 1.0);
+            self.valence = (self.valence - 0.18).clamp(-1.0, 1.0);
+            self.wariness = (self.wariness + 0.32).clamp(0.0, 1.0);
+            let sulk_dur = (24.0 + 22.0 * neuroticism).clamp(18.0, 180.0);
+            self.sulk_timer_s = self.sulk_timer_s.max(sulk_dur);
+        }
+
+        stage
+    }
+
+    // ALLOW-GATE: Internal zone-affect helper accepts precomputed petting kinematics and trait scalars.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_pet_zone_affect(
+        &mut self,
+        zone: PetZone,
+        dt: f32,
+        spd: f32,
+        stage: u8,
+        gentle_stroke: bool,
+        against_fur: bool,
+        trust_personality: f32,
+        agreeableness: f32,
+        belly_gate: f32,
+    ) {
         match zone {
             PetZone::None => {}
             PetZone::Chin | PetZone::Cheek | PetZone::Forehead => {
@@ -267,9 +407,35 @@ impl PhysiologyState {
                     self.valence = (self.valence + 0.12 * dt).clamp(-1.0, 1.0);
                     self.social_need = (self.social_need - 0.035 * dt).clamp(0.0, 1.0);
                     self.arousal = (self.arousal - 0.03 * dt).clamp(0.0, 1.0);
-                } else if stage >= 3 {
+                } else if stage == 2 {
+                    self.valence = (self.valence - 0.025 * dt).clamp(-1.0, 1.0);
+                    self.arousal = (self.arousal + 0.035 * dt).clamp(0.0, 1.0);
+                } else if stage >= 3 || against_fur {
+                    self.valence = (self.valence - 0.07 * dt).clamp(-1.0, 1.0);
+                    self.arousal = (self.arousal + 0.08 * dt).clamp(0.0, 1.0);
+                }
+            }
+            PetZone::NeckChest => {
+                if self.trust >= 0.28 && stage <= 1 && gentle_stroke {
+                    self.trust = (self.trust + 0.010 * trust_personality * dt).clamp(0.0, 1.0);
+                    self.affection = (self.affection + 0.016 * (0.65 + 0.55 * agreeableness) * dt)
+                        .clamp(0.0, 1.0);
+                    self.valence = (self.valence + 0.10 * dt).clamp(-1.0, 1.0);
+                    self.social_need = (self.social_need - 0.030 * dt).clamp(0.0, 1.0);
+                    self.arousal = (self.arousal - 0.02 * dt).clamp(0.0, 1.0);
+                } else if stage >= 2 || against_fur {
                     self.valence = (self.valence - 0.06 * dt).clamp(-1.0, 1.0);
                     self.arousal = (self.arousal + 0.07 * dt).clamp(0.0, 1.0);
+                }
+            }
+            PetZone::Ears => {
+                if self.trust >= 0.40 && stage <= 1 && spd <= 0.45 && !against_fur {
+                    self.trust = (self.trust + 0.005 * trust_personality * dt).clamp(0.0, 1.0);
+                    self.affection = (self.affection + 0.008 * dt).clamp(0.0, 1.0);
+                    self.valence = (self.valence + 0.04 * dt).clamp(-1.0, 1.0);
+                } else {
+                    self.valence = (self.valence - 0.09 * dt).clamp(-1.0, 1.0);
+                    self.arousal = (self.arousal + 0.11 * dt).clamp(0.0, 1.0);
                 }
             }
             PetZone::Back | PetZone::TailBase => {
@@ -279,36 +445,72 @@ impl PhysiologyState {
                         .clamp(0.0, 1.0);
                     self.valence = (self.valence + 0.06 * dt).clamp(-1.0, 1.0);
                     self.social_need = (self.social_need - 0.020 * dt).clamp(0.0, 1.0);
-                } else if stage >= 3 {
-                    self.valence = (self.valence - 0.09 * dt).clamp(-1.0, 1.0);
-                    self.arousal = (self.arousal + 0.09 * dt).clamp(0.0, 1.0);
+                } else if stage == 2 && !against_fur {
+                    self.valence = (self.valence - 0.03 * dt).clamp(-1.0, 1.0);
+                    self.arousal = (self.arousal + 0.04 * dt).clamp(0.0, 1.0);
+                } else {
+                    self.valence = (self.valence - 0.11 * dt).clamp(-1.0, 1.0);
+                    self.arousal = (self.arousal + 0.11 * dt).clamp(0.0, 1.0);
                 }
             }
             PetZone::Belly | PetZone::Paws => {
-                if self.trust >= HIGH_TRUST_SENSITIVE_GATE && stage <= 1 && spd <= 0.65 {
+                if self.trust >= belly_gate && stage <= 1 && spd <= 0.65 && !against_fur {
                     self.trust = (self.trust + 0.004 * trust_personality * dt).clamp(0.0, 1.0);
                     self.affection = (self.affection + 0.008 * dt).clamp(0.0, 1.0);
                     self.valence = (self.valence + 0.05 * dt).clamp(-1.0, 1.0);
                 } else {
-                    self.valence = (self.valence - 0.14 * dt).clamp(-1.0, 1.0);
+                    self.valence = (self.valence - 0.16 * dt).clamp(-1.0, 1.0);
+                    self.arousal = (self.arousal + 0.18 * dt).clamp(0.0, 1.0);
+                    self.wariness = (self.wariness + 0.12 * dt).clamp(0.0, 1.0);
+                }
+            }
+            PetZone::TailShaft => {
+                if self.trust >= (belly_gate + 0.06).min(0.95)
+                    && stage == 0
+                    && spd <= 0.35
+                    && !against_fur
+                {
+                    self.valence = (self.valence + 0.01 * dt).clamp(-1.0, 1.0);
+                } else {
+                    self.valence = (self.valence - 0.15 * dt).clamp(-1.0, 1.0);
                     self.arousal = (self.arousal + 0.16 * dt).clamp(0.0, 1.0);
+                    self.wariness = (self.wariness + 0.10 * dt).clamp(0.0, 1.0);
                 }
             }
         }
+    }
 
-        if prev_stage < 6 && stage == 6 {
-            self.grooming_need = (self.grooming_need + 0.40).clamp(0.0, 1.0);
-            self.valence = (self.valence - 0.12).clamp(-1.0, 1.0);
+    /// Returns whether petting `zone` at the current trust and overstimulation state is genuinely affiliative.
+    #[must_use]
+    pub fn is_affiliative_pet_zone(&self, zone: PetZone, profile: &BreedBehaviorProfile) -> bool {
+        if self.overstim_stage() >= 2 {
+            return false;
         }
-
-        stage
+        let belly_gate = clamp_finite(
+            profile.belly_trust_gate,
+            0.45,
+            0.95,
+            HIGH_TRUST_SENSITIVE_GATE,
+        );
+        match zone {
+            PetZone::Chin | PetZone::Cheek | PetZone::Forehead => true,
+            PetZone::NeckChest => self.trust >= 0.28,
+            PetZone::Back | PetZone::TailBase => self.overstim_stage() == 0,
+            PetZone::Ears => self.trust >= 0.40 && self.overstim_stage() == 0,
+            PetZone::Belly | PetZone::Paws => {
+                self.trust >= belly_gate && self.overstim_stage() == 0
+            }
+            PetZone::None | PetZone::TailShaft => false,
+        }
     }
 
     /// Applies an affiliative slow-blink cue from the caregiver, warmly lifting trust and valence.
     pub fn apply_slow_blink(&mut self, profile: &BreedBehaviorProfile) {
         let agreeableness = clamp_unit(profile.agreeableness);
         let neuroticism = clamp_unit(profile.neuroticism);
-        let trust_gain = 0.032 * (0.75 + 0.50 * agreeableness) * (1.15 - 0.35 * neuroticism);
+        let trust_mul = clamp_finite(profile.trust_gain_mul, 0.60, 1.40, 1.0);
+        let trust_gain =
+            0.032 * (0.75 + 0.50 * agreeableness) * (1.15 - 0.35 * neuroticism) * trust_mul;
         let affection_gain = 0.022 * (0.70 + 0.60 * agreeableness);
         let valence_gain = 0.14 + 0.06 * agreeableness;
 
@@ -317,6 +519,11 @@ impl PhysiologyState {
         self.valence = (self.valence + valence_gain).clamp(-1.0, 1.0);
         self.arousal = (self.arousal - 0.06).clamp(0.0, 1.0);
         self.stimulation_load = (self.stimulation_load - 0.04).clamp(0.0, 1.0);
+        if self.overstim_stage() < 2 {
+            self.wariness = (self.wariness * 0.72).clamp(0.0, 1.0);
+            self.sulk_timer_s = (self.sulk_timer_s * 0.65).max(0.0);
+        }
+        let _ = self.refresh_overstim_stage();
     }
 
     /// Applies a gentle grooming brush stroke, boosting affection, draining grooming need, and lifting valence.
@@ -327,6 +534,7 @@ impl PhysiologyState {
         self.valence = (self.valence + 0.10).clamp(-1.0, 1.0);
         self.arousal = (self.arousal - 0.05).clamp(0.0, 1.0);
         self.stimulation_load = (self.stimulation_load + 0.03).clamp(0.0, 1.0);
+        let _ = self.refresh_overstim_stage();
     }
 
     /// Enforces the cozy zero-guilt floor (`hunger <= 0.72`, `thirst <= 0.65`, `trust >= 0.15`).
@@ -335,19 +543,33 @@ impl PhysiologyState {
         self.thirst = clamp_finite(self.thirst, 0.0, ZERO_GUILT_MAX_THIRST, 0.25);
         self.trust = clamp_finite(self.trust, ZERO_GUILT_MIN_TRUST, 1.0, 0.28);
         self.valence = clamp_finite(self.valence, -0.20, 1.0, 0.10);
+        self.wariness = (self.wariness * 0.25).clamp(0.0, 1.0);
+        self.sulk_timer_s = 0.0;
     }
 
-    /// Evaluates the 6-stage ethological petting overstimulation cascade (`0..=6`).
+    /// Evaluates the 6-stage ethological petting overstimulation cascade (`0..=6`) with Schmitt-trigger hysteresis.
     #[must_use]
     pub fn overstim_stage(&self) -> u8 {
-        const THRESHOLDS: [f32; 6] = [0.45, 0.58, 0.68, 0.78, 0.87, 0.94];
         let load = self.stimulation_load;
-        let mut stage = 0_u8;
-        for threshold in THRESHOLDS {
-            if load >= threshold {
-                stage += 1;
-            }
+        let raw_enter = raw_enter_overstim_stage(load);
+        if raw_enter >= self.overstim_stage_latched {
+            return raw_enter;
         }
+        let mut held = self.overstim_stage_latched.min(6);
+        while held > raw_enter {
+            let idx = usize::from(held - 1);
+            let exit_thresh = EXIT_OVERSTIM_THRESHOLDS.get(idx).copied().unwrap_or(0.40);
+            if load >= exit_thresh {
+                break;
+            }
+            held -= 1;
+        }
+        held
+    }
+
+    fn refresh_overstim_stage(&mut self) -> u8 {
+        let stage = self.overstim_stage();
+        self.overstim_stage_latched = stage;
         stage
     }
 
@@ -402,6 +624,7 @@ impl PhysiologyState {
             SleepStage::DeepRem => NREM_DURATION_SECS,
             SleepStage::Awake | SleepStage::Drowsy | SleepStage::LightNrem => 0.0,
         };
+        let stimulation_load = clamp_finite(snap.stimulation_load, 0.0, 1.0, 0.0);
 
         Self {
             hunger: clamp_finite(snap.hunger, 0.0, 1.0, 0.35),
@@ -410,7 +633,7 @@ impl PhysiologyState {
             predatory_energy: clamp_finite(snap.predatory_energy, 0.0, 1.0, 0.25),
             social_need: clamp_finite(snap.social_need, 0.0, 1.0, 0.20),
             grooming_need: clamp_finite(snap.grooming_need, 0.0, 1.0, 0.20),
-            stimulation_load: clamp_finite(snap.stimulation_load, 0.0, 1.0, 0.0),
+            stimulation_load,
             valence: clamp_finite(snap.valence, -1.0, 1.0, 0.15),
             arousal: clamp_finite(snap.arousal, 0.0, 1.0, 0.30),
             trust: clamp_finite(snap.trust, 0.0, 1.0, 0.28),
@@ -419,6 +642,9 @@ impl PhysiologyState {
             sleep_cycle_secs,
             gut_buffer_kcal: 0.0,
             routine_bins: clean_bins,
+            wariness: 0.0,
+            sulk_timer_s: 0.0,
+            overstim_stage_latched: raw_enter_overstim_stage(stimulation_load),
         }
     }
 
@@ -478,7 +704,8 @@ impl PhysiologyState {
         extraversion: f32,
         circ_c: f32,
     ) {
-        if ctx.is_sleeping {
+        let overstim_alert = self.overstim_stage() >= 2 || self.stimulation_load >= 0.58;
+        if ctx.is_sleeping && !overstim_alert {
             let start_phase = match self.sleep_stage {
                 SleepStage::LightNrem | SleepStage::DeepRem => self.sleep_cycle_secs,
                 SleepStage::Awake | SleepStage::Drowsy => 0.0,
@@ -502,7 +729,8 @@ impl PhysiologyState {
             self.sleep_cycle_secs = 0.0;
 
             let sleep_onset = (0.58 + 0.14 * circ_c + 0.04 * extraversion).clamp(0.42, 0.78);
-            self.sleep_stage = if !ctx.is_playing && self.sleep_pressure >= sleep_onset - 0.06 {
+            let alert_override = ctx.is_playing || overstim_alert || self.arousal >= 0.68;
+            self.sleep_stage = if !alert_override && self.sleep_pressure >= sleep_onset - 0.06 {
                 SleepStage::Drowsy
             } else {
                 SleepStage::Awake
@@ -510,6 +738,8 @@ impl PhysiologyState {
         }
     }
 
+    // ALLOW-GATE: Internal secondary-drive helper takes independent homeostatic context scalars.
+    #[allow(clippy::too_many_arguments)]
     fn step_secondary_drives(
         &mut self,
         dt: f32,
@@ -517,6 +747,7 @@ impl PhysiologyState {
         crepuscular: f32,
         extraversion: f32,
         agreeableness: f32,
+        groom_mul: f32,
         tray_tidy: f32,
     ) {
         if ctx.is_playing {
@@ -547,15 +778,22 @@ impl PhysiologyState {
         } else {
             let sleep_mod = if ctx.is_sleeping { 0.25 } else { 1.0 };
             let tidy_penalty = 1.0 + 0.45 * (0.50 - tray_tidy).max(0.0);
-            let groom_rate = K_GROOM_BUILD * sleep_mod * tidy_penalty;
+            let groom_rate = K_GROOM_BUILD * sleep_mod * tidy_penalty * groom_mul;
             self.grooming_need =
                 (1.0 - (1.0 - self.grooming_need) * (-groom_rate * dt).exp()).clamp(0.0, 1.0);
         }
     }
 
-    fn step_stimulation_and_routine(&mut self, dt: f32) {
-        let stim_decay = (-LN_2 * dt / STIM_HALF_LIFE_SECS).exp();
+    fn step_stimulation_and_routine(&mut self, dt: f32, is_grooming: bool) {
+        let groom_cool_mul = if is_grooming { 2.0 } else { 1.0 };
+        let stim_decay = (-LN_2 * dt * groom_cool_mul / STIM_HALF_LIFE_SECS).exp();
         self.stimulation_load = (self.stimulation_load * stim_decay).clamp(0.0, 1.0);
+        let _ = self.refresh_overstim_stage();
+
+        let wariness_decay = (-dt / WARINESS_TAU_SECS).exp();
+        self.wariness = (self.wariness * wariness_decay).clamp(0.0, 1.0);
+        let sulk_rate = if is_grooming { 1.6 } else { 1.0 };
+        self.sulk_timer_s = (self.sulk_timer_s - dt * sulk_rate).max(0.0);
 
         let forget = (-dt / ROUTINE_TAU_SECS).exp();
         for bin in &mut self.routine_bins {
@@ -580,19 +818,22 @@ impl PhysiologyState {
         let thermal_pref = 0.65 + 0.50 * clamp_unit(profile.thermal_sunbeam);
         let neuroticism = clamp_unit(profile.neuroticism);
 
-        let comfort_bonus = 0.55 * sunbeam_warmth * thermal_pref
+        let discomfort_penalty = 0.95 * (self.hunger - 0.65).max(0.0)
+            + 0.80 * (self.thirst - 0.60).max(0.0)
+            + 1.65 * (self.stimulation_load - 0.45).max(0.0)
+            + 0.50 * (0.50 - tray_tidy).max(0.0)
+            + 0.35 * self.wariness;
+
+        let distress_damp = (1.0 - discomfort_penalty * 0.55).clamp(0.20, 1.0);
+        let comfort_bonus = (0.55 * sunbeam_warmth * thermal_pref
             + 0.45 * self.trust
             + 0.20 * self.affection
             + if ctx.is_social { 0.22 } else { 0.0 }
             + if ctx.is_sleeping { 0.14 } else { 0.0 }
             + if ctx.is_playing { 0.10 } else { 0.0 }
             + if ctx.water_separated { 0.06 } else { 0.0 }
-            + if ctx.bowl_shallow { 0.05 } else { -0.04 };
-
-        let discomfort_penalty = 0.85 * (self.hunger - 0.65).max(0.0)
-            + 0.70 * (self.thirst - 0.60).max(0.0)
-            + 1.35 * (self.stimulation_load - 0.45).max(0.0)
-            + 0.45 * (0.50 - tray_tidy).max(0.0);
+            + if ctx.bowl_shallow { 0.05 } else { -0.04 })
+            * distress_damp;
 
         let v_target = (comfort_bonus - discomfort_penalty).tanh().clamp(-1.0, 1.0);
 
@@ -606,6 +847,7 @@ impl PhysiologyState {
             + 0.38 * self.predatory_energy
             + 0.28 * crepuscular
             + 0.35 * self.stimulation_load
+            + 0.18 * self.wariness
             + if ctx.is_playing { 0.28 } else { 0.0 }
             + 0.10 * neuroticism
             - sleep_damp)
@@ -615,6 +857,21 @@ impl PhysiologyState {
         self.valence = (self.valence + (v_target - self.valence) * alpha).clamp(-1.0, 1.0);
         self.arousal = (self.arousal + (a_target - self.arousal) * alpha).clamp(0.0, 1.0);
     }
+}
+
+fn raw_enter_overstim_stage(load: f32) -> u8 {
+    let mut stage = 0_u8;
+    for threshold in ENTER_OVERSTIM_THRESHOLDS {
+        if load >= threshold {
+            stage += 1;
+        }
+    }
+    stage
+}
+
+fn circular_hour_distance(a: f32, b: f32) -> f32 {
+    let diff = (a - b).abs();
+    diff.min(24.0 - diff)
 }
 
 fn clamp_unit(v: f32) -> f32 {
@@ -637,18 +894,28 @@ fn wrap_hour(local_hour: f32) -> f32 {
     }
 }
 
-fn zone_stim_gain(zone: PetZone, trust: f32) -> f32 {
+fn zone_stim_gain(zone: PetZone, trust: f32, belly_gate: f32, speed: f32) -> f32 {
     let t = clamp_unit(trust);
-    let guard = ((HIGH_TRUST_SENSITIVE_GATE - t) / HIGH_TRUST_SENSITIVE_GATE).clamp(0.0, 1.0);
+    let gate = belly_gate.clamp(0.45, 0.95);
+    let guard = ((gate - t) / gate).clamp(0.0, 1.0);
     match zone {
         PetZone::None => 0.0,
-        PetZone::Chin => 0.35,
-        PetZone::Cheek => 0.38,
-        PetZone::Forehead => 0.45,
+        PetZone::Chin => 0.32,
+        PetZone::Cheek => 0.35,
+        PetZone::Forehead => 0.42,
+        PetZone::NeckChest => 0.46,
+        PetZone::Ears => {
+            if speed > 0.45 {
+                1.45
+            } else {
+                0.62
+            }
+        }
         PetZone::Back => 0.85,
-        PetZone::TailBase => 1.10,
-        PetZone::Paws => 0.65 + 1.85 * guard,
+        PetZone::TailBase => 1.15,
+        PetZone::Paws => 0.62 + 1.85 * guard,
         PetZone::Belly => 0.55 + 2.65 * guard,
+        PetZone::TailShaft => 0.90 + 1.65 * guard,
     }
 }
 
@@ -790,6 +1057,17 @@ mod tests {
             thermal_sunbeam: 0.85,
             water_curiosity: 0.45,
             perch_elevation: 0.55,
+            gait_speed_mul: 1.0,
+            voice_pitch_mul: 1.0,
+            voice_breathiness: 0.35,
+            purr_hz: 26.5,
+            init_trust: 0.28,
+            trust_gain_mul: 1.0,
+            belly_trust_gate: HIGH_TRUST_SENSITIVE_GATE,
+            overstim_rate_mul: 1.0,
+            lap_flop_tendency: 0.65,
+            personal_space: 0.25,
+            grooming_freq_mul: 1.0,
         }
     }
 
@@ -1316,5 +1594,92 @@ mod tests {
         assert!((0.0..=1.0).contains(&sanitized.sleep_pressure));
         assert!((-1.0..=1.0).contains(&sanitized.valence));
         assert!((0.0..=1.0).contains(&sanitized.trust));
+    }
+
+    #[test]
+    fn overstim_hysteresis_ten_zones_against_fur_sulk_and_drowsy_precedence_hold() {
+        let profile = sample_profile();
+
+        let mut hyst = PhysiologyState::new_adopted(&profile);
+        hyst.stimulation_load = 0.60;
+        assert_eq!(hyst.refresh_overstim_stage(), 2);
+        hyst.stimulation_load = 0.55;
+        assert_eq!(
+            hyst.overstim_stage(),
+            2,
+            "stage 2 must hold inside 0.53..0.58 hysteresis band"
+        );
+        hyst.stimulation_load = 0.51;
+        assert_eq!(
+            hyst.overstim_stage(),
+            1,
+            "stage 2 must release below 0.53 exit threshold"
+        );
+
+        let mut with_fur = PhysiologyState::new_adopted(&profile);
+        let mut against_fur = PhysiologyState::new_adopted(&profile);
+        with_fur.apply_pet_directed(1.5, PetZone::Back, 0.25, 0.9, &profile);
+        against_fur.apply_pet_directed(1.5, PetZone::Back, 0.25, -0.9, &profile);
+        assert!(
+            against_fur.stimulation_load > with_fur.stimulation_load * 2.0,
+            "against-fur back stroke ({}) must spike >2x with-fur ({})",
+            against_fur.stimulation_load,
+            with_fur.stimulation_load
+        );
+        assert!(against_fur.valence < with_fur.valence);
+
+        let mut neck = PhysiologyState::new_adopted(&profile);
+        neck.trust = 0.50;
+        let neck_val0 = neck.valence;
+        neck.apply_pet_directed(1.0, PetZone::NeckChest, 0.20, 1.0, &profile);
+        assert!(neck.valence > neck_val0);
+        assert!(neck.is_affiliative_pet_zone(PetZone::NeckChest, &profile));
+        assert!(!neck.is_affiliative_pet_zone(PetZone::TailShaft, &profile));
+        assert!(!neck.is_affiliative_pet_zone(PetZone::Belly, &profile));
+
+        let mut overstim_drowsy = PhysiologyState::new_adopted(&profile);
+        overstim_drowsy.sleep_pressure = 0.85;
+        overstim_drowsy.stimulation_load = 0.72;
+        overstim_drowsy.overstim_stage_latched = 3;
+        overstim_drowsy.step(&base_ctx(0.5, 13.0), &profile);
+        assert_eq!(
+            overstim_drowsy.sleep_stage,
+            SleepStage::Awake,
+            "overstim stage >= 2 must override Drowsy"
+        );
+
+        let mut sulk_cat = PhysiologyState::new_adopted(&profile);
+        for _ in 0..20 {
+            sulk_cat.apply_pet_directed(0.5, PetZone::Belly, 0.6, -0.5, &profile);
+        }
+        assert_eq!(sulk_cat.overstim_stage(), 6);
+        assert!(sulk_cat.sulk_timer_s >= 20.0);
+        let sulk0 = sulk_cat.sulk_timer_s;
+        sulk_cat.step(&base_ctx(10.0, 14.0), &profile);
+        assert!(sulk_cat.sulk_timer_s < sulk0);
+    }
+
+    #[test]
+    fn meal_window_anticipation_shifts_to_learned_routine_bins() {
+        let profile = sample_profile();
+        let mut custom = PhysiologyState::new_adopted(&profile);
+        let prior_19 = PhysiologyState::meal_window_anticipation(19.0, &custom.routine_bins, false);
+        let prior_13 = PhysiologyState::meal_window_anticipation(13.0, &custom.routine_bins, false);
+        assert!(
+            prior_19 > prior_13 + 0.30,
+            "before meals, fallback prior should favor 19:00 ({prior_19}) over 13:00 ({prior_13})"
+        );
+
+        for _ in 0..6 {
+            custom.apply_meal(FoodKind::Wet, 1.0, true, 13.0);
+        }
+        let learned_1240 =
+            PhysiologyState::meal_window_anticipation(12.67, &custom.routine_bins, false);
+        let learned_1900 =
+            PhysiologyState::meal_window_anticipation(19.0, &custom.routine_bins, false);
+        assert!(
+            learned_1240 > learned_1900 + 0.25,
+            "after consistent 13:00 meals, 12:40 anticipation ({learned_1240}) must beat 19:00 ({learned_1900})"
+        );
     }
 }

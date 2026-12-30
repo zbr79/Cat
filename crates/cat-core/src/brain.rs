@@ -1,5 +1,6 @@
+use crate::physiology::PhysiologyState;
 use crate::types::{
-    ActionClip, BreedBehaviorProfile, DrivesSnapshot, FoleyKind, FoodKind, IntentionKind,
+    ActionClip, BreedBehaviorProfile, DrivesSnapshot, FoleyKind, FoodKind, IntentionKind, PetZone,
     PostureState, QuirkTag, Rng64, RoomAnchorId, RoomSnapshot, SensoryInput, SleepStage, VocalKind,
 };
 
@@ -10,8 +11,11 @@ const RETREAT_SPEED: f32 = 0.34;
 const ZOOMIES_SPEED: f32 = 0.44;
 const ARRIVAL_EPS: f32 = 0.025;
 const WATER_LAP_PERIOD_SECS: f32 = 1.0 / 3.5;
+const INTENTION_COUNT: usize = 13;
 
 /// Per-tick world, physiological, and sensory inputs consumed by [`BrainState::step`].
+// ALLOW-GATE: BrainInput mirrors the explicit live cue flags passed from CatSimulation.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BrainInput {
     pub dt_secs: f32,
@@ -30,10 +34,14 @@ pub struct BrainInput {
     pub food_just_served: bool,
     pub slow_blink_received: bool,
     pub idle_user_secs: f32,
+    pub routine_bins: [f32; 48],
+    pub sulk_timer_s: f32,
+    pub welcome_home_trigger: bool,
+    pub call_target: Option<(f32, f32)>,
 }
 
-/// Per-tick locomotion, ritual, audio, consumption, and power-FPS outputs from [`BrainState::step`].
-// ALLOW-GATE: BrainOutput exposes the five boolean flags mandated by the Wave B2 brain contract.
+/// Per-tick locomotion, telegraphing, ritual, audio, consumption, and power-FPS outputs from [`BrainState::step`].
+// ALLOW-GATE: BrainOutput exposes the boolean activity and reunion flags mandated by the brain contract.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrainOutput {
@@ -49,6 +57,7 @@ pub struct BrainOutput {
     pub intention: IntentionKind,
     pub status_line: String,
     pub vocal_event: VocalKind,
+    pub extra_vocal_event: VocalKind,
     pub foley_event: FoleyKind,
     pub ate_portion: f32,
     pub drank_portion: f32,
@@ -57,6 +66,14 @@ pub struct BrainOutput {
     pub is_playing: bool,
     pub is_social: bool,
     pub target_fps: u32,
+    pub target_x: f32,
+    pub target_y: f32,
+    pub look_target_x: f32,
+    pub look_target_y: f32,
+    pub telegraph_s: f32,
+    pub move_speed: f32,
+    pub action_phase: f32,
+    pub welcome_home_active: bool,
 }
 
 /// Outcome of a deterministic 5-minute offline macro-tick evaluated by [`BrainState::step_offline_bucket`].
@@ -72,7 +89,7 @@ pub struct OfflineBucketOutcome {
     pub played: bool,
 }
 
-/// Persistent autonomous AI mind state combining IAUS utility planning and multi-phase ritual HFSM.
+/// Persistent autonomous AI mind state combining IAUS Utility AI, cooldowns, telegraphing, and ritual HFSM.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BrainState {
     pub x: f32,
@@ -89,6 +106,26 @@ pub struct BrainState {
     pub foley_timer_s: f32,
     pub paw_step_accum: f32,
     pub disengage_timer_s: f32,
+    pub pending_intention: Option<IntentionKind>,
+    pub cooldown_s: [f32; INTENTION_COUNT],
+    pub last_completed: [Option<IntentionKind>; 3],
+    pub scratch_need: f32,
+    pub boredom: f32,
+    pub target_x: f32,
+    pub target_y: f32,
+    pub look_target_x: f32,
+    pub look_target_y: f32,
+    pub telegraph_s: f32,
+    pub cur_speed: f32,
+    pub action_phase: f32,
+    pub window_bout_s: f32,
+    pub drink_will_tap: bool,
+    pub custom_target: Option<(f32, f32)>,
+    pub welcome_home_secs: f32,
+    pub micro_action_timer_s: f32,
+    pub micro_action_remaining_s: f32,
+    pub micro_action_clip: ActionClip,
+    pub heard_food_pending: bool,
 }
 
 struct UtilityContext<'a> {
@@ -101,6 +138,13 @@ struct UtilityContext<'a> {
     sunbeam_warmth: f32,
     user_present: bool,
     disengage_timer_s: f32,
+    sulk_timer_s: f32,
+    scratch_need: f32,
+    boredom: f32,
+    routine_bins: &'a [f32; 48],
+    cooldown_s: &'a [f32; INTENTION_COUNT],
+    last_completed: [Option<IntentionKind>; 3],
+    offline: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,6 +166,7 @@ struct RitualFrame {
     drank_portion: f32,
     activity: ActivityMode,
     completed: bool,
+    action_phase: f32,
 }
 
 impl BrainState {
@@ -143,10 +188,114 @@ impl BrainState {
             foley_timer_s: 0.0,
             paw_step_accum: 0.0,
             disengage_timer_s: 0.0,
+            pending_intention: None,
+            cooldown_s: [0.0; INTENTION_COUNT],
+            last_completed: [None; 3],
+            scratch_need: 0.35,
+            boredom: 0.15,
+            target_x: pos.0,
+            target_y: pos.1,
+            look_target_x: pos.0,
+            look_target_y: pos.1,
+            telegraph_s: 0.0,
+            cur_speed: 0.0,
+            action_phase: 0.0,
+            window_bout_s: 55.0,
+            drink_will_tap: true,
+            custom_target: None,
+            welcome_home_secs: 0.0,
+            micro_action_timer_s: 16.0,
+            micro_action_remaining_s: 0.0,
+            micro_action_clip: ActionClip::None,
+            heard_food_pending: false,
         }
     }
 
-    /// Advances the 3-tier interrupt hierarchy, IAUS Utility AI, and ritual HFSM by `input.dt_secs`.
+    /// Requests a specific high-level intention cleanly (used by `trigger_action`), respecting retreat safety.
+    pub fn request_intention(
+        &mut self,
+        intention: IntentionKind,
+        anchor: RoomAnchorId,
+        target: (f32, f32),
+        rng: &mut Rng64,
+    ) {
+        if self.intention == IntentionKind::Retreat {
+            return;
+        }
+        self.intention = intention;
+        self.anchor = anchor;
+        self.custom_target = None;
+        self.dwell_secs = 0.0;
+        self.ritual_phase = 0;
+        self.ritual_timer_s = 0.0;
+        self.pending_intention = None;
+        self.micro_action_remaining_s = 0.0;
+        self.micro_action_clip = ActionClip::None;
+        self.target_x = target.0;
+        self.target_y = target.1;
+        self.look_target_x = target.0;
+        self.look_target_y = target.1;
+        let dist = distance((self.x, self.y), target);
+        self.telegraph_s = if dist > ARRIVAL_EPS * 2.0 {
+            0.38 + rng.next_f32() * 0.22
+        } else {
+            0.0
+        };
+        self.action = if self.telegraph_s > 0.0 {
+            ActionClip::OrientLook
+        } else {
+            ActionClip::None
+        };
+        if matches!(intention, IntentionKind::PlayStalk) {
+            self.posture = PostureState::CrouchStalk;
+        } else if self.telegraph_s <= 0.0 {
+            self.posture = PostureState::Stand;
+        }
+    }
+
+    /// Triggers an immediate brief in-place micro-action (`CuriosityFreeze`, `StretchWake`, `GroomFace`).
+    pub fn trigger_micro_action(&mut self, clip: ActionClip, duration_s: f32) {
+        if self.intention == IntentionKind::Retreat {
+            return;
+        }
+        self.micro_action_clip = clip;
+        self.micro_action_remaining_s = duration_s.clamp(0.5, 6.0);
+        self.action = clip;
+        if clip == ActionClip::StretchWake {
+            self.posture = PostureState::StretchBow;
+        } else if clip == ActionClip::GroomFace {
+            self.posture = PostureState::Sit;
+        }
+    }
+
+    fn tick_timers_and_drives(&mut self, dt: f32, input: &BrainInput) {
+        self.vocal_cooldown_s = (self.vocal_cooldown_s - dt).max(0.0);
+        self.foley_timer_s = (self.foley_timer_s - dt).max(0.0);
+        self.disengage_timer_s = (self.disengage_timer_s - dt).max(0.0);
+        self.welcome_home_secs = (self.welcome_home_secs - dt).max(0.0);
+        self.dwell_secs += dt;
+        self.ritual_timer_s += dt;
+        for cd in &mut self.cooldown_s {
+            *cd = (*cd - dt).max(0.0);
+        }
+
+        let awake_now = !matches!(
+            self.intention,
+            IntentionKind::Sleep | IntentionKind::SunbeamNap
+        );
+        if awake_now {
+            self.scratch_need = (self.scratch_need + dt * 0.0016).clamp(0.0, 1.0);
+            if self.cur_speed < 0.01 {
+                self.boredom = (self.boredom + dt * 0.0045).clamp(0.0, 1.0);
+            }
+        }
+
+        if input.food_just_served && has_edible_food(&input.room) {
+            self.heard_food_pending = true;
+        }
+    }
+
+    /// Advances the 3-tier interrupt hierarchy, IAUS Utility AI, telegraphing, and ritual HFSM by `input.dt_secs`.
     #[must_use]
     pub fn step(
         &mut self,
@@ -156,35 +305,46 @@ impl BrainState {
     ) -> BrainOutput {
         let dt = sanitize_dt(input.dt_secs);
         let prev_dwell = self.dwell_secs;
-        self.vocal_cooldown_s = (self.vocal_cooldown_s - dt).max(0.0);
-        self.foley_timer_s = (self.foley_timer_s - dt).max(0.0);
-        self.disengage_timer_s = (self.disengage_timer_s - dt).max(0.0);
-        self.dwell_secs += dt;
-        self.ritual_timer_s += dt;
+        self.tick_timers_and_drives(dt, input);
 
         let mut interrupt_vocal = VocalKind::None;
         let tier0_fired = self.check_tier0_interrupt(input, profile, &mut interrupt_vocal);
+        let mut replanned_this_tick = false;
         if !tier0_fired {
             let tier1_fired = self.check_tier1_interrupt(input, profile, rng, &mut interrupt_vocal);
             if !tier1_fired {
-                self.maybe_replan_live(input, profile, rng, prev_dwell, false);
+                replanned_this_tick =
+                    self.maybe_replan_live(input, profile, rng, prev_dwell, false);
             }
         }
 
         let mut frame = self.step_ritual(dt, input, profile, rng);
+        self.step_spontaneous_micro_action(dt, input, &mut frame, rng);
+
+        let mut extra_vocal_event = VocalKind::None;
         if frame.vocal_event == VocalKind::None {
             frame.vocal_event = interrupt_vocal;
+        } else if interrupt_vocal != VocalKind::None {
+            extra_vocal_event = interrupt_vocal;
         }
 
         if frame.completed && !tier0_fired {
-            self.maybe_replan_live(input, profile, rng, prev_dwell, true);
+            self.record_completed(self.intention, input);
+            if let Some(pending) = self.pending_intention.take() {
+                self.enter_intention(pending, input, profile, rng);
+            } else if !replanned_this_tick {
+                let _ = self.maybe_replan_live(input, profile, rng, prev_dwell, true);
+            }
         }
 
         let is_sleeping = frame.activity == ActivityMode::Sleeping;
         let is_grooming = frame.activity == ActivityMode::Grooming;
         let is_playing = frame.activity == ActivityMode::Playing;
         let is_social = frame.activity == ActivityMode::Social;
-        let is_moving = (frame.vx * frame.vx + frame.vy * frame.vy) > 1.0e-5;
+        let move_speed = frame.vx.hypot(frame.vy);
+        self.cur_speed = move_speed;
+        self.action_phase = frame.action_phase.clamp(0.0, 1.0);
+        let is_moving = move_speed > 0.003;
         let target_fps = compute_target_fps(
             input,
             is_moving,
@@ -214,6 +374,7 @@ impl BrainState {
             intention: self.intention,
             status_line,
             vocal_event: frame.vocal_event,
+            extra_vocal_event,
             foley_event: frame.foley_event,
             ate_portion: frame.ate_portion,
             drank_portion: frame.drank_portion,
@@ -222,6 +383,14 @@ impl BrainState {
             is_playing,
             is_social,
             target_fps,
+            target_x: self.target_x,
+            target_y: self.target_y,
+            look_target_x: self.look_target_x,
+            look_target_y: self.look_target_y,
+            telegraph_s: self.telegraph_s,
+            move_speed,
+            action_phase: self.action_phase,
+            welcome_home_active: self.welcome_home_secs > 0.0,
         }
     }
 
@@ -239,6 +408,9 @@ impl BrainState {
         profile: &BreedBehaviorProfile,
         rng: &mut Rng64,
     ) -> OfflineBucketOutcome {
+        for cd in &mut self.cooldown_s {
+            *cd = (*cd - 300.0).max(0.0);
+        }
         let sleep_stage = if matches!(
             self.intention,
             IntentionKind::Sleep | IntentionKind::SunbeamNap
@@ -247,6 +419,10 @@ impl BrainState {
         } else {
             SleepStage::Awake
         };
+        if sleep_stage == SleepStage::Awake {
+            self.scratch_need = (self.scratch_need + 0.18).clamp(0.0, 1.0);
+        }
+        let uniform_bins = [1.0 / 48.0; 48];
         let ctx = UtilityContext {
             local_hour,
             crepuscular: clamp01(crepuscular),
@@ -257,6 +433,13 @@ impl BrainState {
             sunbeam_warmth: clamp01(sunbeam_warmth),
             user_present: false,
             disengage_timer_s: 0.0,
+            sulk_timer_s: 0.0,
+            scratch_need: self.scratch_need,
+            boredom: self.boredom,
+            routine_bins: &uniform_bins,
+            cooldown_s: &self.cooldown_s,
+            last_completed: self.last_completed,
+            offline: true,
         };
         let chosen = select_intention(&ctx, self.intention, self.dwell_secs, profile, rng);
         if chosen == self.intention {
@@ -264,6 +447,9 @@ impl BrainState {
         } else {
             self.intention = chosen;
             self.dwell_secs = 0.0;
+        }
+        if chosen == IntentionKind::ScratchPost {
+            self.scratch_need = 0.0;
         }
 
         let anchor = choose_offline_anchor(chosen, sunbeam_warmth, profile, rng);
@@ -273,9 +459,13 @@ impl BrainState {
             0.45
         };
         let posture = match chosen {
-            IntentionKind::Sleep | IntentionKind::SunbeamNap => {
-                choose_sleep_posture(drives.trust, warmth, SleepStage::LightNrem, drives.arousal)
-            }
+            IntentionKind::Sleep | IntentionKind::SunbeamNap => choose_sleep_posture(
+                drives.trust,
+                warmth,
+                SleepStage::LightNrem,
+                drives.arousal,
+                profile,
+            ),
             IntentionKind::Eat | IntentionKind::Drink => PostureState::CrouchEat,
             IntentionKind::PlayStalk => PostureState::CrouchStalk,
             IntentionKind::ScratchPost => PostureState::ScratchUpright,
@@ -310,6 +500,7 @@ impl BrainState {
         self.action = ActionClip::None;
         self.ritual_phase = if slept { 2 } else { 1 };
         self.ritual_timer_s = 0.0;
+        self.telegraph_s = 0.0;
 
         OfflineBucketOutcome {
             intention: chosen,
@@ -333,6 +524,67 @@ impl BrainState {
         anchor: RoomAnchorId,
     ) -> String {
         human_status_line(intention, posture, sleep_stage, action, anchor)
+    }
+
+    fn record_completed(&mut self, done: IntentionKind, input: &BrainInput) {
+        self.last_completed = [Some(done), self.last_completed[0], self.last_completed[1]];
+        let cd = match done {
+            IntentionKind::Sleep | IntentionKind::SunbeamNap => {
+                if let Some(s) = self
+                    .cooldown_s
+                    .get_mut(usize::from(IntentionKind::Sleep.as_u8()))
+                {
+                    *s = 300.0;
+                }
+                if let Some(s) = self
+                    .cooldown_s
+                    .get_mut(usize::from(IntentionKind::SunbeamNap.as_u8()))
+                {
+                    *s = 300.0;
+                }
+                300.0
+            }
+            IntentionKind::ScratchPost => {
+                self.scratch_need = 0.0;
+                210.0
+            }
+            IntentionKind::Eat => {
+                if input.drives.hunger < 0.65 {
+                    180.0
+                } else {
+                    20.0
+                }
+            }
+            IntentionKind::Drink => {
+                if input.drives.thirst < 0.65 {
+                    150.0
+                } else {
+                    20.0
+                }
+            }
+            IntentionKind::Groom => 120.0,
+            IntentionKind::WindowWatch | IntentionKind::BegAtBowl => 90.0,
+            IntentionKind::Patrol => {
+                self.boredom = (self.boredom - 0.35).max(0.0);
+                45.0
+            }
+            IntentionKind::PlayStalk => {
+                self.boredom = (self.boredom - 0.45).max(0.0);
+                45.0
+            }
+            IntentionKind::Zoomies => {
+                self.boredom = 0.0;
+                240.0
+            }
+            IntentionKind::SeekPlayer => {
+                self.custom_target = None;
+                55.0
+            }
+            IntentionKind::Retreat => 12.0,
+        };
+        if let Some(slot) = self.cooldown_s.get_mut(usize::from(done.as_u8())) {
+            *slot = cd;
+        }
     }
 
     fn check_tier0_interrupt(
@@ -363,6 +615,16 @@ impl BrainState {
 
         self.intention = IntentionKind::Retreat;
         self.anchor = choose_retreat_anchor(self.x, self.y, input, profile);
+        let safe_pos = anchor_position(self.anchor, input);
+        self.target_x = safe_pos.0;
+        self.target_y = safe_pos.1;
+        self.look_target_x = safe_pos.0;
+        self.look_target_y = safe_pos.1;
+        self.telegraph_s = 0.0;
+        self.custom_target = None;
+        self.pending_intention = None;
+        self.micro_action_remaining_s = 0.0;
+        self.micro_action_clip = ActionClip::None;
         self.posture = PostureState::Stand;
         self.action = ActionClip::GentlePawPush;
         self.ritual_phase = 0;
@@ -374,15 +636,41 @@ impl BrainState {
             14.0
         };
 
-        if startle_hit
-            && !overstim_hit
-            && profile.neuroticism > 0.60
-            && self.vocal_cooldown_s <= 0.0
-        {
+        let sensitive_zone = matches!(
+            input.sensory.pet_zone,
+            PetZone::Belly | PetZone::Paws | PetZone::TailShaft
+        );
+        let hiss_on_overstim = overstim_hit
+            && (profile.neuroticism > 0.40
+                || has_quirk(profile, QuirkTag::GentleBoundary)
+                || sensitive_zone);
+        let hiss_on_startle = startle_hit && !overstim_hit && profile.neuroticism > 0.60;
+        if (hiss_on_startle || hiss_on_overstim) && self.vocal_cooldown_s <= 0.0 {
             *vocal_out = VocalKind::HissSoft;
             self.vocal_cooldown_s = 8.0;
         }
         true
+    }
+
+    fn wake_or_seek_player(
+        &mut self,
+        input: &BrainInput,
+        profile: &BreedBehaviorProfile,
+        rng: &mut Rng64,
+    ) {
+        if matches!(
+            self.intention,
+            IntentionKind::Sleep | IntentionKind::SunbeamNap
+        ) && self.ritual_phase == 2
+        {
+            self.pending_intention = Some(IntentionKind::SeekPlayer);
+            self.ritual_phase = 3;
+            self.ritual_timer_s = 0.0;
+            self.posture = PostureState::StretchBow;
+            self.action = ActionClip::StretchWake;
+        } else {
+            self.enter_intention(IntentionKind::SeekPlayer, input, profile, rng);
+        }
     }
 
     fn check_tier1_interrupt(
@@ -396,13 +684,40 @@ impl BrainState {
             return false;
         }
 
-        if input.food_just_served && has_edible_food(&input.room) {
+        if input.welcome_home_trigger {
+            self.welcome_home_secs = 12.0;
+            self.wake_or_seek_player(input, profile, rng);
+            *vocal_out = if has_quirk(profile, QuirkTag::QuietCompanion)
+                && profile.vocal_chattiness < 0.30
+            {
+                VocalKind::MeowSoft
+            } else {
+                VocalKind::TrillGreet
+            };
+            self.vocal_cooldown_s = vocal_cooldown_for(5.0, profile);
+            return true;
+        }
+
+        if let Some((cx, cy)) = input.call_target
+            && input.overstim_stage < 3
+            && self.disengage_timer_s <= 0.0
+            && input.sulk_timer_s <= 0.0
+            && input.sleep_stage != SleepStage::DeepRem
+        {
+            self.custom_target = Some((cx.clamp(0.08, 0.92), cy.clamp(0.32, 0.90)));
+            self.wake_or_seek_player(input, profile, rng);
+            return true;
+        }
+
+        if (input.food_just_served || self.heard_food_pending) && has_edible_food(&input.room) {
             let can_wake = match input.sleep_stage {
                 SleepStage::Awake | SleepStage::Drowsy => true,
                 SleepStage::LightNrem => input.drives.hunger > 0.20,
                 SleepStage::DeepRem => input.drives.hunger > 0.70,
             };
-            if can_wake {
+            let willing = input.room.food_kind == FoodKind::Treat || input.drives.hunger >= 0.14;
+            if can_wake && willing {
+                self.heard_food_pending = false;
                 self.enter_intention(IntentionKind::Eat, input, profile, rng);
                 let trill_prob = vocal_probability(0.45, profile, true);
                 if rng.next_f32() < trill_prob {
@@ -411,12 +726,16 @@ impl BrainState {
                 }
                 return true;
             }
+            if !willing {
+                self.heard_food_pending = false;
+            }
         }
 
         let awake_or_drowsy = matches!(input.sleep_stage, SleepStage::Awake | SleepStage::Drowsy);
         if input.sensory.toy_active
             && awake_or_drowsy
             && self.disengage_timer_s <= 0.0
+            && input.overstim_stage < 3
             && input.drives.sleep_pressure < 0.85
             && self.intention != IntentionKind::PlayStalk
             && (self.intention != IntentionKind::Eat || input.drives.hunger < 0.55)
@@ -434,6 +753,7 @@ impl BrainState {
             && awake_or_drowsy
             && self.disengage_timer_s <= 0.0
             && input.overstim_stage < 2
+            && input.sulk_timer_s <= 0.0
             && !matches!(self.intention, IntentionKind::Eat | IntentionKind::Drink)
         {
             self.enter_intention(IntentionKind::SeekPlayer, input, profile, rng);
@@ -462,8 +782,8 @@ impl BrainState {
         rng: &mut Rng64,
         prev_dwell: f32,
         ritual_completed: bool,
-    ) {
-        let invalid = intention_invalid(self.intention, input);
+    ) -> bool {
+        let invalid = intention_invalid(self.intention, input, self.disengage_timer_s);
         let min_dwell = min_dwell_secs(self.intention, self.ritual_phase, profile);
         let interval = if matches!(
             self.intention,
@@ -477,7 +797,7 @@ impl BrainState {
             && (self.dwell_secs / interval).floor() > (prev_dwell / interval).floor();
 
         if !ritual_completed && !invalid && !crossed_cadence {
-            return;
+            return false;
         }
 
         let ctx = UtilityContext {
@@ -490,6 +810,13 @@ impl BrainState {
             sunbeam_warmth: clamp01(input.sunbeam_warmth),
             user_present: input.idle_user_secs < 180.0,
             disengage_timer_s: self.disengage_timer_s,
+            sulk_timer_s: input.sulk_timer_s,
+            scratch_need: self.scratch_need,
+            boredom: self.boredom,
+            routine_bins: &input.routine_bins,
+            cooldown_s: &self.cooldown_s,
+            last_completed: self.last_completed,
+            offline: false,
         };
         let hysteresis_dwell = if ritual_completed || invalid {
             900.0
@@ -505,14 +832,17 @@ impl BrainState {
                 && !matches!(chosen, IntentionKind::Sleep | IntentionKind::SunbeamNap)
                 && !ritual_completed
             {
+                self.pending_intention = Some(chosen);
                 self.ritual_phase = 3;
                 self.ritual_timer_s = 0.0;
                 self.posture = PostureState::StretchBow;
                 self.action = ActionClip::StretchWake;
-                return;
+                return true;
             }
             self.enter_intention(chosen, input, profile, rng);
+            return true;
         }
+        false
     }
 
     fn enter_intention(
@@ -522,16 +852,144 @@ impl BrainState {
         profile: &BreedBehaviorProfile,
         rng: &mut Rng64,
     ) {
+        let prev_anchor = self.anchor;
         self.intention = intention;
         self.dwell_secs = 0.0;
         self.ritual_phase = 0;
         self.ritual_timer_s = 0.0;
-        self.action = ActionClip::None;
-        self.anchor = choose_live_anchor(intention, input, profile, rng);
+        self.micro_action_remaining_s = 0.0;
+        self.micro_action_clip = ActionClip::None;
+        if intention != IntentionKind::SeekPlayer {
+            self.custom_target = None;
+        }
+        self.anchor = choose_live_anchor(intention, prev_anchor, input, profile, rng);
+        if intention == IntentionKind::WindowWatch {
+            self.window_bout_s = 35.0 + rng.next_f32() * 45.0;
+        }
+        if intention == IntentionKind::Drink {
+            let tap_prob =
+                if has_quirk(profile, QuirkTag::FountainSnob) && !input.room.fountain_active {
+                    0.85
+                } else {
+                    (0.20 + 0.50 * clamp01(profile.water_curiosity)).clamp(0.18, 0.72)
+                };
+            self.drink_will_tap = rng.next_f32() < tap_prob;
+        }
+
+        let target = if intention == IntentionKind::SeekPlayer {
+            self.custom_target
+                .unwrap_or_else(|| anchor_position(self.anchor, input))
+        } else if intention == IntentionKind::PlayStalk && input.sensory.toy_active {
+            (
+                input.sensory.toy_x.clamp(0.12, 0.88),
+                input.sensory.toy_y.clamp(0.42, 0.88),
+            )
+        } else {
+            anchor_position(self.anchor, input)
+        };
+        self.target_x = target.0;
+        self.target_y = target.1;
+        self.look_target_x = target.0;
+        self.look_target_y = target.1;
+
+        let dist = distance((self.x, self.y), target);
+        self.telegraph_s = if intention != IntentionKind::Retreat && dist > ARRIVAL_EPS * 2.0 {
+            if intention == IntentionKind::PlayStalk {
+                0.35 + rng.next_f32() * 0.12
+            } else {
+                0.38 + rng.next_f32() * 0.24
+            }
+        } else {
+            0.0
+        };
+
+        if self.telegraph_s > 0.0 {
+            self.action = ActionClip::OrientLook;
+            if (target.0 - self.x).abs() > 0.01 {
+                self.facing_right = target.0 > self.x;
+            }
+        } else {
+            self.action = ActionClip::None;
+        }
+
         if matches!(intention, IntentionKind::PlayStalk) {
             self.posture = PostureState::CrouchStalk;
-        } else {
+        } else if self.telegraph_s <= 0.0 {
             self.posture = PostureState::Stand;
+        }
+    }
+
+    fn step_spontaneous_micro_action(
+        &mut self,
+        dt: f32,
+        input: &BrainInput,
+        frame: &mut RitualFrame,
+        rng: &mut Rng64,
+    ) {
+        let moving = frame.vx.hypot(frame.vy) > 0.005;
+        if self.micro_action_remaining_s > 0.0 {
+            if moving
+                || matches!(
+                    self.intention,
+                    IntentionKind::Retreat | IntentionKind::Eat | IntentionKind::Drink
+                )
+            {
+                self.micro_action_remaining_s = 0.0;
+                self.micro_action_clip = ActionClip::None;
+                return;
+            }
+            self.micro_action_remaining_s = (self.micro_action_remaining_s - dt).max(0.0);
+            self.action = self.micro_action_clip;
+            if self.micro_action_clip == ActionClip::GroomFace {
+                frame.activity = ActivityMode::Grooming;
+            } else if self.micro_action_clip == ActionClip::StretchWake {
+                self.posture = PostureState::StretchBow;
+            }
+            if self.micro_action_remaining_s <= 0.0 {
+                self.micro_action_clip = ActionClip::None;
+                if self.action == ActionClip::CuriosityFreeze
+                    || self.action == ActionClip::StretchWake
+                {
+                    self.action = ActionClip::None;
+                }
+            }
+            return;
+        }
+
+        let calm_stationary = !moving
+            && self.telegraph_s <= 0.0
+            && self.action == ActionClip::None
+            && input.overstim_stage == 0
+            && matches!(
+                self.intention,
+                IntentionKind::WindowWatch | IntentionKind::Patrol | IntentionKind::SeekPlayer
+            );
+        if !calm_stationary {
+            return;
+        }
+
+        self.micro_action_timer_s -= dt;
+        if self.micro_action_timer_s <= 0.0 {
+            self.micro_action_timer_s = 14.0 + rng.next_f32() * 18.0;
+            let roll = rng.next_f32();
+            if roll < 0.45 {
+                self.micro_action_clip = ActionClip::CuriosityFreeze;
+                self.micro_action_remaining_s = 1.6 + rng.next_f32() * 1.2;
+                self.look_target_x = (0.15 + rng.next_f32() * 0.70).clamp(0.10, 0.90);
+                self.look_target_y = (0.28 + rng.next_f32() * 0.42).clamp(0.20, 0.85);
+                self.action = ActionClip::CuriosityFreeze;
+            } else if roll < 0.78 && input.drives.grooming_need > 0.18 {
+                self.micro_action_clip = ActionClip::GroomFace;
+                self.micro_action_remaining_s = 2.6 + rng.next_f32() * 1.4;
+                self.posture = PostureState::Sit;
+                self.action = ActionClip::GroomFace;
+                frame.activity = ActivityMode::Grooming;
+            } else if self.dwell_secs > 18.0 {
+                self.micro_action_clip = ActionClip::StretchWake;
+                self.micro_action_remaining_s = 1.9;
+                self.posture = PostureState::StretchBow;
+                self.action = ActionClip::StretchWake;
+            }
         }
     }
 
@@ -542,21 +1000,47 @@ impl BrainState {
         profile: &BreedBehaviorProfile,
         rng: &mut Rng64,
     ) -> RitualFrame {
-        match self.intention {
-            IntentionKind::Eat => self.step_eat(dt, input, rng),
-            IntentionKind::Drink => self.step_drink(dt, input, profile),
-            IntentionKind::Sleep | IntentionKind::SunbeamNap => {
-                self.step_sleep(dt, input, profile, rng)
+        if self.ritual_phase == 0
+            && self.telegraph_s > 0.0
+            && self.intention != IntentionKind::Retreat
+        {
+            self.telegraph_s = (self.telegraph_s - dt).max(0.0);
+            self.action = ActionClip::OrientLook;
+            if (self.look_target_x - self.x).abs() > 0.008 {
+                self.facing_right = self.look_target_x > self.x;
             }
-            IntentionKind::ScratchPost => self.step_scratch(dt, input),
-            IntentionKind::WindowWatch => self.step_window_watch(dt, input, profile, rng),
-            IntentionKind::PlayStalk => self.step_play_stalk(dt, input),
-            IntentionKind::Zoomies => self.step_zoomies(dt, input),
-            IntentionKind::BegAtBowl => self.step_beg_at_bowl(dt, input, profile, rng),
-            IntentionKind::Groom => self.step_groom(dt, input),
-            IntentionKind::Patrol => self.step_patrol(dt, input),
-            IntentionKind::SeekPlayer => self.step_seek_player(dt, input, profile, rng),
-            IntentionKind::Retreat => self.step_retreat(dt, input),
+            let mut frame = empty_frame(SleepStage::Awake);
+            frame.activity = match self.intention {
+                IntentionKind::PlayStalk | IntentionKind::Zoomies => ActivityMode::Playing,
+                IntentionKind::SeekPlayer | IntentionKind::BegAtBowl => ActivityMode::Social,
+                _ => ActivityMode::Idle,
+            };
+            frame.action_phase = (1.0 - self.telegraph_s / 0.65).clamp(0.0, 1.0);
+            if self.telegraph_s <= 0.0 {
+                self.action = ActionClip::None;
+                if self.intention != IntentionKind::PlayStalk {
+                    self.posture = PostureState::Stand;
+                }
+            }
+            return frame;
+        }
+
+        let gait_mul = profile.gait_speed_mul.clamp(0.68, 1.45);
+        match self.intention {
+            IntentionKind::Eat => self.step_eat(dt, gait_mul, input, rng),
+            IntentionKind::Drink => self.step_drink(dt, gait_mul, input, profile),
+            IntentionKind::Sleep | IntentionKind::SunbeamNap => {
+                self.step_sleep(dt, gait_mul, input, profile, rng)
+            }
+            IntentionKind::ScratchPost => self.step_scratch(dt, gait_mul, input),
+            IntentionKind::WindowWatch => self.step_window_watch(dt, gait_mul, input, profile, rng),
+            IntentionKind::PlayStalk => self.step_play_stalk(dt, gait_mul, input),
+            IntentionKind::Zoomies => self.step_zoomies(dt, gait_mul, input),
+            IntentionKind::BegAtBowl => self.step_beg_at_bowl(dt, gait_mul, input, profile, rng),
+            IntentionKind::Groom => self.step_groom(dt, gait_mul, input),
+            IntentionKind::Patrol => self.step_patrol(dt, gait_mul, input),
+            IntentionKind::SeekPlayer => self.step_seek_player(dt, gait_mul, input, profile, rng),
+            IntentionKind::Retreat => self.step_retreat(dt, gait_mul, input),
         }
     }
 
@@ -566,6 +1050,10 @@ impl BrainState {
         speed: f32,
         dt: f32,
     ) -> (f32, f32, bool, FoleyKind) {
+        self.target_x = target.0;
+        self.target_y = target.1;
+        self.look_target_x = target.0;
+        self.look_target_y = target.1;
         let dx = target.0 - self.x;
         let dy = target.1 - self.y;
         let dist = (dx * dx + dy * dy).sqrt();
@@ -575,7 +1063,9 @@ impl BrainState {
             return (0.0, 0.0, true, FoleyKind::None);
         }
 
-        let step_dist = (speed * dt).min(dist);
+        let decel_scale = (dist / 0.12).clamp(0.45, 1.0);
+        let eff_speed = speed * decel_scale;
+        let step_dist = (eff_speed * dt).min(dist);
         let nx = dx / dist;
         let ny = dy / dist;
         self.x += nx * step_dist;
@@ -599,14 +1089,21 @@ impl BrainState {
         (vx, vy, arrived, foley)
     }
 
-    fn step_eat(&mut self, dt: f32, input: &BrainInput, rng: &mut Rng64) -> RitualFrame {
+    fn step_eat(
+        &mut self,
+        dt: f32,
+        gait_mul: f32,
+        input: &BrainInput,
+        rng: &mut Rng64,
+    ) -> RitualFrame {
         let mut frame = empty_frame(SleepStage::Awake);
         self.anchor = RoomAnchorId::FoodMat;
         match self.ritual_phase {
             0 => {
                 self.posture = PostureState::Stand;
                 self.action = ActionClip::None;
-                let (vx, vy, arrived, foley) = self.move_toward(input.food_pos, WALK_SPEED, dt);
+                let (vx, vy, arrived, foley) =
+                    self.move_toward(input.food_pos, WALK_SPEED * gait_mul, dt);
                 frame.vx = vx;
                 frame.vy = vy;
                 frame.foley_event = foley;
@@ -619,6 +1116,7 @@ impl BrainState {
             1 => {
                 self.posture = PostureState::Stand;
                 self.action = ActionClip::Sniff;
+                frame.action_phase = (self.ritual_timer_s / 1.5).clamp(0.0, 1.0);
                 if self.ritual_timer_s >= 1.5 {
                     self.ritual_phase = 2;
                     self.ritual_timer_s = 0.0;
@@ -633,6 +1131,7 @@ impl BrainState {
                 } else {
                     ActionClip::LickWet
                 };
+                frame.action_phase = (self.ritual_timer_s / 5.5).clamp(0.0, 1.0);
                 if input.room.food_fill > 0.01 && input.room.food_kind != FoodKind::None {
                     frame.ate_portion = (dt * 0.065).min(input.room.food_fill);
                     if self.foley_timer_s <= 0.0 {
@@ -660,6 +1159,7 @@ impl BrainState {
             3 => {
                 self.posture = PostureState::Stand;
                 self.action = ActionClip::PawBury;
+                frame.action_phase = (self.ritual_timer_s / 2.0).clamp(0.0, 1.0);
                 if self.ritual_timer_s >= 2.0 {
                     self.ritual_phase = 4;
                     self.ritual_timer_s = 0.0;
@@ -669,6 +1169,7 @@ impl BrainState {
                 self.posture = PostureState::Sit;
                 self.action = ActionClip::GroomFace;
                 frame.activity = ActivityMode::Grooming;
+                frame.action_phase = (self.ritual_timer_s / 2.8).clamp(0.0, 1.0);
                 if self.foley_timer_s <= 0.0 {
                     frame.foley_event = FoleyKind::GroomLick;
                     self.foley_timer_s = 0.85;
@@ -684,6 +1185,7 @@ impl BrainState {
     fn step_drink(
         &mut self,
         dt: f32,
+        gait_mul: f32,
         input: &BrainInput,
         profile: &BreedBehaviorProfile,
     ) -> RitualFrame {
@@ -693,15 +1195,23 @@ impl BrainState {
             0 => {
                 self.posture = PostureState::Stand;
                 self.action = ActionClip::None;
-                let (vx, vy, arrived, foley) = self.move_toward(input.water_pos, WALK_SPEED, dt);
+                let (vx, vy, arrived, foley) =
+                    self.move_toward(input.water_pos, WALK_SPEED * gait_mul, dt);
                 frame.vx = vx;
                 frame.vy = vy;
                 frame.foley_event = foley;
                 if arrived {
-                    self.ritual_phase = 1;
                     self.ritual_timer_s = 0.0;
-                    self.posture = PostureState::Sit;
-                    self.action = ActionClip::PawTapWater;
+                    self.foley_timer_s = 0.0;
+                    if self.drink_will_tap {
+                        self.ritual_phase = 1;
+                        self.posture = PostureState::Sit;
+                        self.action = ActionClip::PawTapWater;
+                    } else {
+                        self.ritual_phase = 2;
+                        self.posture = PostureState::CrouchEat;
+                        self.action = ActionClip::LapWater;
+                    }
                 }
             }
             1 => {
@@ -713,6 +1223,7 @@ impl BrainState {
                     } else {
                         1.0
                     };
+                frame.action_phase = (self.ritual_timer_s / tap_secs).clamp(0.0, 1.0);
                 if self.ritual_timer_s >= tap_secs {
                     self.ritual_phase = 2;
                     self.ritual_timer_s = 0.0;
@@ -722,6 +1233,7 @@ impl BrainState {
             _ => {
                 self.posture = PostureState::CrouchEat;
                 self.action = ActionClip::LapWater;
+                frame.action_phase = (self.ritual_timer_s / 4.5).clamp(0.0, 1.0);
                 if input.room.water_fill > 0.01 {
                     frame.drank_portion = (dt * 0.055).min(input.room.water_fill);
                     if self.foley_timer_s <= 0.0 {
@@ -743,6 +1255,7 @@ impl BrainState {
     fn step_sleep(
         &mut self,
         dt: f32,
+        gait_mul: f32,
         input: &BrainInput,
         profile: &BreedBehaviorProfile,
         rng: &mut Rng64,
@@ -756,7 +1269,7 @@ impl BrainState {
             0 => {
                 self.posture = PostureState::Stand;
                 self.action = ActionClip::None;
-                let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED, dt);
+                let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED * gait_mul, dt);
                 frame.vx = vx;
                 frame.vy = vy;
                 frame.foley_event = foley;
@@ -770,9 +1283,16 @@ impl BrainState {
                 self.posture = PostureState::Stand;
                 self.action = ActionClip::Knead;
                 let knead_secs = match self.anchor {
-                    RoomAnchorId::SunbeamRug | RoomAnchorId::Armchair => 2.6,
+                    RoomAnchorId::SunbeamRug | RoomAnchorId::Armchair => {
+                        if has_quirk(profile, QuirkTag::BiscuitMaker) {
+                            3.2
+                        } else {
+                            2.6
+                        }
+                    }
                     _ => 1.0,
                 };
+                frame.action_phase = (self.ritual_timer_s / knead_secs).clamp(0.0, 1.0);
                 if self.ritual_timer_s >= knead_secs {
                     self.ritual_phase = 2;
                     self.ritual_timer_s = 0.0;
@@ -785,6 +1305,7 @@ impl BrainState {
                 self.action = ActionClip::StretchWake;
                 frame.activity = ActivityMode::Idle;
                 frame.sleep_stage = SleepStage::Awake;
+                frame.action_phase = (self.ritual_timer_s / 2.2).clamp(0.0, 1.0);
                 if self.ritual_timer_s >= 2.2 {
                     self.action = ActionClip::None;
                     frame.completed = true;
@@ -818,6 +1339,7 @@ impl BrainState {
             warmth,
             frame.sleep_stage,
             input.drives.arousal,
+            profile,
         );
         let wake_thresh = 0.26 + 0.08 * clamp01(input.crepuscular);
         let sunbeam_gone = self.intention == IntentionKind::SunbeamNap
@@ -845,14 +1367,14 @@ impl BrainState {
         }
     }
 
-    fn step_scratch(&mut self, dt: f32, input: &BrainInput) -> RitualFrame {
+    fn step_scratch(&mut self, dt: f32, gait_mul: f32, input: &BrainInput) -> RitualFrame {
         let mut frame = empty_frame(SleepStage::Awake);
         self.anchor = RoomAnchorId::ScratchPost;
         let target = anchor_position(RoomAnchorId::ScratchPost, input);
         if self.ritual_phase == 0 {
             self.posture = PostureState::Stand;
             self.action = ActionClip::None;
-            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED, dt);
+            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED * gait_mul, dt);
             frame.vx = vx;
             frame.vy = vy;
             frame.foley_event = foley;
@@ -865,11 +1387,13 @@ impl BrainState {
         } else {
             self.posture = PostureState::ScratchUpright;
             self.action = ActionClip::None;
+            frame.action_phase = (self.ritual_timer_s / 4.5).clamp(0.0, 1.0);
             if self.foley_timer_s <= 0.0 {
                 frame.foley_event = FoleyKind::ScratchSisal;
                 self.foley_timer_s = 0.48;
             }
             if self.ritual_timer_s >= 4.5 {
+                self.scratch_need = 0.0;
                 frame.completed = true;
             }
         }
@@ -879,6 +1403,7 @@ impl BrainState {
     fn step_window_watch(
         &mut self,
         dt: f32,
+        gait_mul: f32,
         input: &BrainInput,
         profile: &BreedBehaviorProfile,
         rng: &mut Rng64,
@@ -889,7 +1414,7 @@ impl BrainState {
         if self.ritual_phase == 0 {
             self.posture = PostureState::Stand;
             self.action = ActionClip::None;
-            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED, dt);
+            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED * gait_mul, dt);
             frame.vx = vx;
             frame.vy = vy;
             frame.foley_event = foley;
@@ -901,6 +1426,8 @@ impl BrainState {
         } else {
             self.posture = PostureState::Sit;
             self.action = ActionClip::None;
+            let bout = self.window_bout_s.clamp(30.0, 90.0);
+            frame.action_phase = (self.ritual_timer_s / bout).clamp(0.0, 1.0);
             if self.vocal_cooldown_s <= 0.0 {
                 let chatter_rate = if has_quirk(profile, QuirkTag::BirdChatterer) {
                     0.32
@@ -916,11 +1443,14 @@ impl BrainState {
                     };
                 }
             }
+            if self.ritual_timer_s >= bout {
+                frame.completed = true;
+            }
         }
         frame
     }
 
-    fn step_play_stalk(&mut self, dt: f32, input: &BrainInput) -> RitualFrame {
+    fn step_play_stalk(&mut self, dt: f32, gait_mul: f32, input: &BrainInput) -> RitualFrame {
         let mut frame = empty_frame(SleepStage::Awake);
         frame.activity = ActivityMode::Playing;
         let toy_target = if input.sensory.toy_active {
@@ -934,19 +1464,22 @@ impl BrainState {
                 input.room.toy_y.clamp(0.42, 0.88),
             )
         } else {
-            anchor_position(RoomAnchorId::RoomCenter, input)
+            self.action = ActionClip::None;
+            self.posture = PostureState::Stand;
+            frame.completed = true;
+            return frame;
         };
         let dist = distance((self.x, self.y), toy_target);
 
         if self.ritual_phase == 0 {
             self.posture = PostureState::CrouchStalk;
             self.action = ActionClip::None;
-            let speed = if dist < 0.22 {
+            let base_speed = if dist < 0.22 {
                 LUNGE_SPEED
             } else {
                 STALK_SPEED
             };
-            let (vx, vy, _, foley) = self.move_toward(toy_target, speed, dt);
+            let (vx, vy, _, foley) = self.move_toward(toy_target, base_speed * gait_mul, dt);
             frame.vx = vx;
             frame.vy = vy;
             frame.foley_event = foley;
@@ -958,19 +1491,17 @@ impl BrainState {
         } else {
             self.posture = PostureState::CrouchStalk;
             self.action = ActionClip::BatToy;
+            frame.action_phase = (self.ritual_timer_s / 0.95).clamp(0.0, 1.0);
             if dist > 0.16 || self.ritual_timer_s >= 0.95 {
                 self.ritual_phase = 0;
                 self.ritual_timer_s = 0.0;
                 self.action = ActionClip::None;
-                if !input.sensory.toy_active && !input.room.toy_active && self.dwell_secs >= 8.0 {
-                    frame.completed = true;
-                }
             }
         }
         frame
     }
 
-    fn step_zoomies(&mut self, dt: f32, input: &BrainInput) -> RitualFrame {
+    fn step_zoomies(&mut self, dt: f32, gait_mul: f32, input: &BrainInput) -> RitualFrame {
         let mut frame = empty_frame(SleepStage::Awake);
         frame.activity = ActivityMode::Playing;
         let waypoint_anchor = match self.ritual_phase {
@@ -982,15 +1513,13 @@ impl BrainState {
         self.anchor = waypoint_anchor;
         let target = anchor_position(waypoint_anchor, input);
         self.posture = PostureState::Stand;
-        let (vx, vy, arrived, foley) = self.move_toward(target, ZOOMIES_SPEED, dt);
+        let (vx, vy, arrived, foley) =
+            self.move_toward(target, ZOOMIES_SPEED * gait_mul.max(0.85), dt);
         frame.vx = vx;
         frame.vy = vy;
         frame.foley_event = foley;
-        self.action = if arrived {
-            ActionClip::BatToy
-        } else {
-            ActionClip::None
-        };
+        self.action = ActionClip::None;
+        frame.action_phase = (f32::from(self.ritual_phase) / 4.0).clamp(0.0, 1.0);
         if arrived {
             if self.ritual_phase >= 3 {
                 frame.completed = true;
@@ -1005,6 +1534,7 @@ impl BrainState {
     fn step_beg_at_bowl(
         &mut self,
         dt: f32,
+        gait_mul: f32,
         input: &BrainInput,
         profile: &BreedBehaviorProfile,
         rng: &mut Rng64,
@@ -1016,7 +1546,7 @@ impl BrainState {
         if self.ritual_phase == 0 {
             self.posture = PostureState::Stand;
             self.action = ActionClip::None;
-            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED, dt);
+            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED * gait_mul, dt);
             frame.vx = vx;
             frame.vy = vy;
             frame.foley_event = foley;
@@ -1028,6 +1558,7 @@ impl BrainState {
         } else {
             self.posture = PostureState::Sit;
             self.action = ActionClip::None;
+            frame.action_phase = (self.ritual_timer_s / 65.0).clamp(0.0, 1.0);
             if self.vocal_cooldown_s <= 0.0 {
                 let demand_rate = vocal_probability(0.28, profile, false);
                 if rng.next_f32() < (demand_rate * dt * 1.4).min(0.85) {
@@ -1035,15 +1566,18 @@ impl BrainState {
                     self.vocal_cooldown_s = vocal_cooldown_for(5.5, profile);
                 }
             }
+            if self.ritual_timer_s >= 65.0 && input.drives.hunger < 0.78 {
+                frame.completed = true;
+            }
         }
         frame
     }
 
-    fn step_groom(&mut self, dt: f32, input: &BrainInput) -> RitualFrame {
+    fn step_groom(&mut self, dt: f32, gait_mul: f32, input: &BrainInput) -> RitualFrame {
         let mut frame = empty_frame(SleepStage::Awake);
         let target = anchor_position(self.anchor, input);
         if self.ritual_phase == 0 {
-            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED, dt);
+            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED * gait_mul, dt);
             self.posture = PostureState::Stand;
             self.action = ActionClip::None;
             frame.vx = vx;
@@ -1058,6 +1592,7 @@ impl BrainState {
             self.posture = PostureState::Sit;
             self.action = ActionClip::GroomFace;
             frame.activity = ActivityMode::Grooming;
+            frame.action_phase = (self.ritual_timer_s / 6.5).clamp(0.0, 1.0);
             if self.foley_timer_s <= 0.0 {
                 frame.foley_event = FoleyKind::GroomLick;
                 self.foley_timer_s = 0.90;
@@ -1070,13 +1605,13 @@ impl BrainState {
         frame
     }
 
-    fn step_patrol(&mut self, dt: f32, input: &BrainInput) -> RitualFrame {
+    fn step_patrol(&mut self, dt: f32, gait_mul: f32, input: &BrainInput) -> RitualFrame {
         let mut frame = empty_frame(SleepStage::Awake);
         let target = anchor_position(self.anchor, input);
         if self.ritual_phase == 0 {
             self.posture = PostureState::Stand;
             self.action = ActionClip::None;
-            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED, dt);
+            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED * gait_mul, dt);
             frame.vx = vx;
             frame.vy = vy;
             frame.foley_event = foley;
@@ -1088,7 +1623,8 @@ impl BrainState {
         } else {
             self.posture = PostureState::Stand;
             self.action = ActionClip::Sniff;
-            if self.ritual_timer_s >= 2.2 {
+            frame.action_phase = (self.ritual_timer_s / 2.4).clamp(0.0, 1.0);
+            if self.ritual_timer_s >= 2.4 {
                 self.action = ActionClip::None;
                 frame.completed = true;
             }
@@ -1099,24 +1635,31 @@ impl BrainState {
     fn step_seek_player(
         &mut self,
         dt: f32,
+        gait_mul: f32,
         input: &BrainInput,
         profile: &BreedBehaviorProfile,
         rng: &mut Rng64,
     ) -> RitualFrame {
         let mut frame = empty_frame(SleepStage::Awake);
         frame.activity = ActivityMode::Social;
-        let target = anchor_position(self.anchor, input);
+        let target = self
+            .custom_target
+            .unwrap_or_else(|| anchor_position(self.anchor, input));
         if self.ritual_phase == 0 {
             self.posture = PostureState::Stand;
             self.action = ActionClip::None;
-            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED, dt);
+            let (vx, vy, arrived, foley) = self.move_toward(target, WALK_SPEED * gait_mul, dt);
             frame.vx = vx;
             frame.vy = vy;
             frame.foley_event = foley;
             if arrived {
                 self.ritual_phase = 1;
                 self.ritual_timer_s = 0.0;
-                self.action = ActionClip::HeadBunt;
+                self.action = if input.drives.trust >= 0.25 {
+                    ActionClip::HeadBunt
+                } else {
+                    ActionClip::Sniff
+                };
                 if self.vocal_cooldown_s <= 0.0
                     && rng.next_f32() < vocal_probability(0.42, profile, true)
                 {
@@ -1132,25 +1675,37 @@ impl BrainState {
             }
         } else if self.ritual_timer_s < 1.4 {
             self.posture = PostureState::Stand;
-            self.action = ActionClip::HeadBunt;
+            self.action = if input.drives.trust >= 0.25 {
+                ActionClip::HeadBunt
+            } else {
+                ActionClip::Sniff
+            };
+            frame.action_phase = (self.ritual_timer_s / 1.4).clamp(0.0, 1.0);
         } else {
-            self.posture = if input.drives.trust > 0.55 && self.dwell_secs > 8.0 {
+            self.posture = if (input.drives.trust > 0.55 || profile.lap_flop_tendency > 0.78)
+                && self.dwell_secs > 8.0
+            {
                 PostureState::Loaf
             } else {
                 PostureState::Sit
             };
             self.action = ActionClip::None;
+            frame.action_phase = (self.ritual_timer_s / 38.0).clamp(0.0, 1.0);
+            if self.ritual_timer_s >= 38.0 && !input.sensory.petting {
+                frame.completed = true;
+            }
         }
         frame
     }
 
-    fn step_retreat(&mut self, dt: f32, input: &BrainInput) -> RitualFrame {
+    fn step_retreat(&mut self, dt: f32, gait_mul: f32, input: &BrainInput) -> RitualFrame {
         let mut frame = empty_frame(SleepStage::Awake);
         let safe_target = anchor_position(self.anchor, input);
         match self.ritual_phase {
             0 => {
                 self.posture = PostureState::Stand;
                 self.action = ActionClip::GentlePawPush;
+                frame.action_phase = (self.ritual_timer_s / 0.55).clamp(0.0, 1.0);
                 if self.ritual_timer_s >= 0.55 {
                     self.ritual_phase = 1;
                     self.ritual_timer_s = 0.0;
@@ -1160,7 +1715,8 @@ impl BrainState {
             1 => {
                 self.posture = PostureState::Stand;
                 self.action = ActionClip::None;
-                let (vx, vy, arrived, foley) = self.move_toward(safe_target, RETREAT_SPEED, dt);
+                let (vx, vy, arrived, foley) =
+                    self.move_toward(safe_target, RETREAT_SPEED * gait_mul.max(0.90), dt);
                 frame.vx = vx;
                 frame.vy = vy;
                 frame.foley_event = foley;
@@ -1177,6 +1733,7 @@ impl BrainState {
                 self.posture = PostureState::Sit;
                 self.action = ActionClip::GroomFace;
                 frame.activity = ActivityMode::Grooming;
+                frame.action_phase = (self.ritual_timer_s / 4.0).clamp(0.0, 1.0);
                 if self.foley_timer_s <= 0.0 {
                     frame.foley_event = FoleyKind::GroomLick;
                     self.foley_timer_s = 0.90;
@@ -1219,6 +1776,8 @@ pub fn human_status_line(
         ActionClip::GroomFace => "Washing her cheeks and whiskers neatly.",
         ActionClip::HeadBunt => "Bunting her forehead warmly against you.",
         ActionClip::BatToy => "Batting playfully at the feather wand.",
+        ActionClip::CuriosityFreeze => "Frozen mid-thought, ears cupped toward a quiet sound.",
+        ActionClip::OrientLook => "Glancing toward her next spot with perked ears.",
         ActionClip::None => status_without_action(intention, posture, sleep_stage, anchor),
     };
     String::from(text)
@@ -1291,6 +1850,7 @@ fn empty_frame(sleep_stage: SleepStage) -> RitualFrame {
         drank_portion: 0.0,
         activity: ActivityMode::Idle,
         completed: false,
+        action_phase: 0.0,
     }
 }
 
@@ -1377,29 +1937,13 @@ fn vocal_cooldown_for(base_secs: f32, profile: &BreedBehaviorProfile) -> f32 {
     (base_secs * (1.45 - 0.85 * chat) * chatty_scale * quiet_scale).clamp(2.5, 20.0)
 }
 
-fn meal_window_anticipation(local_hour: f32, food_clock: bool) -> f32 {
-    let hour = local_hour.rem_euclid(24.0);
-    let dawn_dist = circular_hour_distance(hour, 7.5);
-    let dusk_dist = circular_hour_distance(hour, 19.0);
-    let nearest = dawn_dist.min(dusk_dist);
-    let width = if food_clock { 2.2 } else { 1.4 };
-    let bell = (-(nearest * nearest) / (2.0 * width * width)).exp();
-    let base = if food_clock { 0.55 } else { 0.42 };
-    clamp01(base + (1.0 - base) * bell)
-}
-
-fn circular_hour_distance(a: f32, b: f32) -> f32 {
-    let diff = (a - b).abs();
-    diff.min(24.0 - diff)
-}
-
 fn score_intention(
     intention: IntentionKind,
     ctx: &UtilityContext<'_>,
     profile: &BreedBehaviorProfile,
 ) -> f32 {
     let d = ctx.drives;
-    match intention {
+    let raw = match intention {
         IntentionKind::Sleep => score_sleep(ctx, profile),
         IntentionKind::SunbeamNap => score_sunbeam_nap(ctx, profile),
         IntentionKind::Eat => score_eat(ctx),
@@ -1408,10 +1952,14 @@ fn score_intention(
             let urge = pow_ramp(d.grooming_need, 1.25);
             let awake = clamp01(1.0 - 0.65 * logistic(d.sleep_pressure, 10.0, 0.75));
             let tidy = clamp01(0.60 + 0.40 * clamp01(ctx.room.tray_tidy));
-            iaus_compensate(urge * awake * tidy, 3) * 0.88
+            iaus_compensate(urge * awake * tidy, 3) * 0.90
         }
         IntentionKind::Patrol => {
-            let curious = clamp01(0.32 + 0.42 * profile.extraversion + 0.20 * ctx.crepuscular);
+            let curious = clamp01(
+                0.32 + 0.42 * profile.extraversion
+                    + 0.20 * ctx.crepuscular
+                    + 0.22 * clamp01(ctx.boredom),
+            );
             let energy = clamp01(1.0 - d.sleep_pressure * 0.85);
             let box_bonus = if has_quirk(profile, QuirkTag::BoxObsessive) {
                 0.15
@@ -1423,16 +1971,21 @@ fn score_intention(
             } else {
                 0.0
             };
-            let novelty = clamp01(0.55 + 0.25 * d.predatory_energy + box_bonus + perch_bonus);
-            iaus_compensate(curious * energy * novelty, 3) * 0.72
+            let novelty = clamp01(
+                0.55 + 0.25 * d.predatory_energy
+                    + 0.20 * clamp01(ctx.boredom)
+                    + box_bonus
+                    + perch_bonus,
+            );
+            iaus_compensate(curious * energy * novelty, 3) * 0.78
         }
         IntentionKind::WindowWatch => score_window_watch(ctx, profile),
         IntentionKind::PlayStalk => score_play_stalk(ctx, profile),
         IntentionKind::Zoomies => {
             let burst = logistic(
-                d.predatory_energy,
+                d.predatory_energy.max(ctx.boredom * 0.85),
                 11.0,
-                0.72 - 0.16 * clamp01(profile.impulsiveness),
+                0.70 - 0.16 * clamp01(profile.impulsiveness),
             );
             let crep = clamp01(0.35 + 0.65 * ctx.crepuscular);
             let alert = clamp01(1.0 - logistic(d.sleep_pressure, 12.0, 0.62));
@@ -1444,12 +1997,17 @@ fn score_intention(
         IntentionKind::SeekPlayer => score_seek_player(ctx, profile),
         IntentionKind::BegAtBowl => score_beg_at_bowl(ctx, profile),
         IntentionKind::ScratchPost => {
-            let urge = clamp01(
-                0.25 + 0.45 * d.predatory_energy + 0.30 * ctx.crepuscular + 0.15 * d.arousal,
-            );
-            let awake = clamp01(1.0 - logistic(d.sleep_pressure, 10.0, 0.68));
-            let appeal = clamp01(0.40 + 0.35 * profile.dominance + 0.25 * profile.extraversion);
-            iaus_compensate(urge * awake * appeal, 3) * 0.68
+            let need = pow_ramp(ctx.scratch_need, 1.15);
+            if need <= 0.04 {
+                0.0
+            } else {
+                let energy = clamp01(
+                    0.35 + 0.35 * d.predatory_energy + 0.25 * ctx.crepuscular + 0.15 * d.arousal,
+                );
+                let awake = clamp01(1.0 - logistic(d.sleep_pressure, 10.0, 0.68));
+                let appeal = clamp01(0.40 + 0.35 * profile.dominance + 0.25 * profile.extraversion);
+                iaus_compensate(need * energy * awake * appeal, 4) * 0.72
+            }
         }
         IntentionKind::Retreat => {
             if ctx.overstim_stage >= 4 || d.stimulation_load > 0.80 || d.valence < -0.55 {
@@ -1458,7 +2016,34 @@ fn score_intention(
                 0.0
             }
         }
+    };
+
+    if ctx.offline || intention == IntentionKind::Retreat {
+        return raw;
     }
+
+    let urgent_override = (intention == IntentionKind::Eat && d.hunger > 0.75)
+        || (intention == IntentionKind::Drink && d.thirst > 0.75)
+        || (intention == IntentionKind::PlayStalk && ctx.room.toy_active);
+    if urgent_override {
+        return raw;
+    }
+
+    let cd = ctx
+        .cooldown_s
+        .get(usize::from(intention.as_u8()))
+        .copied()
+        .unwrap_or(0.0);
+    let mut attenuated = if cd > 0.0 { raw * 0.18 } else { raw };
+
+    if ctx.last_completed[0] == Some(intention) {
+        attenuated *= 0.52;
+    } else if ctx.last_completed[1] == Some(intention) {
+        attenuated *= 0.76;
+    } else if ctx.last_completed[2] == Some(intention) {
+        attenuated *= 0.90;
+    }
+    attenuated
 }
 
 fn score_sleep(ctx: &UtilityContext<'_>, profile: &BreedBehaviorProfile) -> f32 {
@@ -1493,7 +2078,16 @@ fn score_sunbeam_nap(ctx: &UtilityContext<'_>, profile: &BreedBehaviorProfile) -
         return 0.0;
     }
     let d = ctx.drives;
-    let urgency = logistic(d.sleep_pressure, 8.5, 0.34 + 0.08 * ctx.crepuscular);
+    let extra = clamp01(profile.extraversion);
+    let nap_gate = 0.38 + 0.12 * extra;
+    if !ctx.offline && ctx.sleep_stage == SleepStage::Awake && d.sleep_pressure < nap_gate {
+        return 0.0;
+    }
+    let urgency = logistic(
+        d.sleep_pressure,
+        8.5,
+        0.40 + 0.08 * ctx.crepuscular + 0.10 * extra,
+    );
     let thermal = clamp01(profile.thermal_sunbeam);
     let sun_quality = clamp01(ctx.sunbeam_warmth * (0.65 + 0.35 * thermal));
     let chaser = if has_quirk(profile, QuirkTag::SunbeamChaser) {
@@ -1502,21 +2096,21 @@ fn score_sunbeam_nap(ctx: &UtilityContext<'_>, profile: &BreedBehaviorProfile) -
         0.0
     };
     let affinity = clamp01(0.55 + 0.35 * thermal + chaser);
-    let base = iaus_compensate(urgency * sun_quality * affinity, 3);
-    clamp01(
-        base + if has_quirk(profile, QuirkTag::SunbeamChaser) {
-            0.10
-        } else {
-            0.0
-        },
-    )
+    let mut score = iaus_compensate(urgency * sun_quality * affinity, 3);
+    if has_quirk(profile, QuirkTag::SunbeamChaser) {
+        score = clamp01(score + 0.10 * urgency * sun_quality);
+    }
+    if ctx.sleep_stage != SleepStage::Awake && d.sleep_pressure > 0.32 {
+        score = clamp01(score + 0.16);
+    }
+    score
 }
 
 fn score_eat(ctx: &UtilityContext<'_>) -> f32 {
     if !has_edible_food(ctx.room) {
         return 0.0;
     }
-    let urgency = logistic(ctx.drives.hunger, 10.0, 0.40);
+    let urgency = logistic(ctx.drives.hunger, 10.5, 0.48);
     let freshness = match ctx.room.food_kind {
         FoodKind::Treat => 1.0,
         FoodKind::Wet => clamp01(0.25 + 0.75 * ctx.room.food_freshness),
@@ -1550,42 +2144,40 @@ fn score_drink(ctx: &UtilityContext<'_>, profile: &BreedBehaviorProfile) -> f32 
 }
 
 fn score_window_watch(ctx: &UtilityContext<'_>, profile: &BreedBehaviorProfile) -> f32 {
-    let daylight = clamp01(0.35 + 0.45 * ctx.sunbeam_warmth.max(0.25) + 0.25 * ctx.crepuscular);
+    let daylight = clamp01(0.06 + 0.64 * ctx.sunbeam_warmth + 0.24 * ctx.crepuscular);
     let perch = clamp01(
         0.35 + 0.40 * clamp01(profile.extraversion) + 0.30 * clamp01(profile.perch_elevation),
     );
     let alert = clamp01(1.0 - ctx.drives.sleep_pressure * 0.75);
     let chatter_bonus = if has_quirk(profile, QuirkTag::BirdChatterer) {
-        0.14
+        0.14 * daylight
     } else {
         0.0
     };
     let perch_bonus = if has_quirk(profile, QuirkTag::PerchKing) {
-        0.08
+        0.08 * daylight
     } else {
         0.0
     };
-    clamp01(iaus_compensate(daylight * perch * alert, 3) * 0.82 + chatter_bonus + perch_bonus)
+    clamp01(iaus_compensate(daylight * perch * alert, 3) * 0.80 + chatter_bonus + perch_bonus)
 }
 
 fn score_play_stalk(ctx: &UtilityContext<'_>, profile: &BreedBehaviorProfile) -> f32 {
-    let predatory = pow_ramp(ctx.drives.predatory_energy, 1.35);
-    let toy_salience = if ctx.room.toy_active {
-        1.0
-    } else {
-        0.36 + 0.32 * clamp01(profile.extraversion)
-    };
-    let awake = clamp01(1.0 - logistic(ctx.drives.sleep_pressure, 10.0, 0.72));
-    let base = iaus_compensate(predatory * toy_salience * awake, 3);
-    if ctx.room.toy_active {
-        clamp01(base + 0.22 * (0.4 + 0.6 * clamp01(profile.extraversion)))
-    } else {
-        base
+    if !ctx.room.toy_active {
+        return 0.0;
     }
+    let predatory = pow_ramp(ctx.drives.predatory_energy, 1.35);
+    let awake = clamp01(1.0 - logistic(ctx.drives.sleep_pressure, 10.0, 0.72));
+    let base = iaus_compensate(predatory * awake, 2);
+    clamp01(base + 0.22 * (0.4 + 0.6 * clamp01(profile.extraversion)))
 }
 
 fn score_seek_player(ctx: &UtilityContext<'_>, profile: &BreedBehaviorProfile) -> f32 {
-    if ctx.overstim_stage >= 3 || ctx.disengage_timer_s > 0.0 || ctx.drives.stimulation_load > 0.72
+    if ctx.overstim_stage >= 3
+        || ctx.disengage_timer_s > 0.0
+        || ctx.sulk_timer_s > 0.0
+        || ctx.drives.stimulation_load > 0.72
+        || !ctx.user_present
     {
         return 0.0;
     }
@@ -1596,14 +2188,13 @@ fn score_seek_player(ctx: &UtilityContext<'_>, profile: &BreedBehaviorProfile) -
             + 0.22 * clamp01(profile.extraversion),
     );
     let calm = clamp01(1.0 - ctx.drives.stimulation_load);
-    let presence = if ctx.user_present { 1.0 } else { 0.10 };
     let velcro = if has_quirk(profile, QuirkTag::VelcroShadow) {
-        0.16
+        0.16 * social
     } else {
         0.0
     };
     let chatty = if has_quirk(profile, QuirkTag::ChattyGreeter) {
-        0.08
+        0.08 * social
     } else {
         0.0
     };
@@ -1612,7 +2203,7 @@ fn score_seek_player(ctx: &UtilityContext<'_>, profile: &BreedBehaviorProfile) -
     } else {
         0.0
     };
-    clamp01(iaus_compensate(social * bond * calm * presence, 4) + velcro + chatty - quiet)
+    clamp01(iaus_compensate(social * bond * calm, 3) + velcro + chatty - quiet)
 }
 
 fn score_beg_at_bowl(ctx: &UtilityContext<'_>, profile: &BreedBehaviorProfile) -> f32 {
@@ -1620,8 +2211,11 @@ fn score_beg_at_bowl(ctx: &UtilityContext<'_>, profile: &BreedBehaviorProfile) -
         return 0.0;
     }
     let hunger = logistic(ctx.drives.hunger, 9.0, 0.48);
-    let meal_lead =
-        meal_window_anticipation(ctx.local_hour, has_quirk(profile, QuirkTag::FoodClock));
+    let meal_lead = PhysiologyState::meal_window_anticipation(
+        ctx.local_hour,
+        ctx.routine_bins,
+        has_quirk(profile, QuirkTag::FoodClock),
+    );
     let chatty = if has_quirk(profile, QuirkTag::ChattyGreeter) {
         0.16
     } else {
@@ -1650,7 +2244,7 @@ fn select_intention(
 ) -> IntentionKind {
     let impulsiveness = clamp01(profile.impulsiveness);
     let hysteresis_scale = 1.15 - 0.35 * impulsiveness;
-    let hysteresis_bonus = (0.20 * (-dwell_secs / 45.0).exp() + 0.04) * hysteresis_scale;
+    let hysteresis_bonus = 0.20 * (-dwell_secs / 45.0).exp() * hysteresis_scale;
 
     let mut top0 = (IntentionKind::Patrol, -1.0_f32);
     let mut top1 = (IntentionKind::Patrol, -1.0_f32);
@@ -1717,7 +2311,7 @@ fn min_dwell_secs(intention: IntentionKind, phase: u8, profile: &BreedBehaviorPr
             if phase == 3 {
                 2.5
             } else {
-                18.0 * impulse_scale
+                28.0 * impulse_scale
             }
         }
         IntentionKind::Zoomies => 14.0,
@@ -1725,14 +2319,18 @@ fn min_dwell_secs(intention: IntentionKind, phase: u8, profile: &BreedBehaviorPr
     }
 }
 
-fn intention_invalid(intention: IntentionKind, input: &BrainInput) -> bool {
+fn intention_invalid(intention: IntentionKind, input: &BrainInput, disengage_timer_s: f32) -> bool {
     match intention {
         IntentionKind::Eat => !has_edible_food(&input.room),
         IntentionKind::Drink => input.room.water_fill <= 0.02,
         IntentionKind::BegAtBowl => has_edible_food(&input.room),
         IntentionKind::SunbeamNap => input.sunbeam_warmth <= 0.12,
+        IntentionKind::PlayStalk => !input.sensory.toy_active && !input.room.toy_active,
         IntentionKind::SeekPlayer => {
-            input.overstim_stage >= 3 || input.drives.stimulation_load > 0.72
+            input.overstim_stage >= 3
+                || input.drives.stimulation_load > 0.72
+                || disengage_timer_s > 0.0
+                || input.sulk_timer_s > 0.0
         }
         _ => false,
     }
@@ -1743,10 +2341,14 @@ fn choose_sleep_posture(
     warmth: f32,
     sleep_stage: SleepStage,
     arousal: f32,
+    profile: &BreedBehaviorProfile,
 ) -> PostureState {
-    if trust >= 0.72 && warmth >= 0.58 && arousal < 0.35 {
+    let flop_bias = (clamp01(profile.lap_flop_tendency) - 0.50) * 0.24;
+    let belly_thresh = (0.72 - flop_bias).clamp(0.46, 0.88);
+    let sprawl_thresh = (0.42 - flop_bias * 0.7).clamp(0.25, 0.62);
+    if trust >= belly_thresh && warmth >= 0.58 && arousal < 0.35 {
         PostureState::BellyUp
-    } else if warmth >= 0.50 && trust >= 0.42 {
+    } else if warmth >= 0.50 && trust >= sprawl_thresh {
         PostureState::SideSprawl
     } else if matches!(sleep_stage, SleepStage::LightNrem | SleepStage::DeepRem) {
         PostureState::CurledBall
@@ -1759,7 +2361,7 @@ fn anchor_position(anchor: RoomAnchorId, input: &BrainInput) -> (f32, f32) {
     match anchor {
         RoomAnchorId::FoodMat => input.food_pos,
         RoomAnchorId::WaterStation => input.water_pos,
-        RoomAnchorId::SunbeamRug if input.sunbeam_warmth > 0.25 => input.sunbeam_pos,
+        RoomAnchorId::SunbeamRug if input.sunbeam_warmth > 0.22 => input.sunbeam_pos,
         _ => {
             for &(id, pos) in &input.anchor_positions {
                 if id == anchor {
@@ -1799,7 +2401,7 @@ fn choose_rest_anchor(
     let mut best = RoomAnchorId::Armchair;
     let mut best_score = -1.0_f32;
     for anchor in candidates {
-        let mut score = 0.25 + 0.12 * rng.next_f32();
+        let mut score = 0.25 + 0.16 * rng.next_f32();
         match anchor {
             RoomAnchorId::SunbeamRug => {
                 score += clamp01(sunbeam_warmth) * (0.45 + 0.35 * clamp01(profile.thermal_sunbeam));
@@ -1836,6 +2438,7 @@ fn choose_rest_anchor(
 
 fn choose_live_anchor(
     intention: IntentionKind,
+    prev_anchor: RoomAnchorId,
     input: &BrainInput,
     profile: &BreedBehaviorProfile,
     rng: &mut Rng64,
@@ -1848,16 +2451,21 @@ fn choose_live_anchor(
         IntentionKind::WindowWatch => RoomAnchorId::WindowPerch,
         IntentionKind::ScratchPost => RoomAnchorId::ScratchPost,
         IntentionKind::PlayStalk | IntentionKind::Zoomies => RoomAnchorId::RoomCenter,
-        IntentionKind::Retreat => choose_retreat_anchor(0.50, 0.68, input, profile),
+        IntentionKind::Retreat => {
+            let origin = anchor_position(prev_anchor, input);
+            choose_retreat_anchor(origin.0, origin.1, input, profile)
+        }
         IntentionKind::SeekPlayer => choose_social_anchor(input, profile),
         IntentionKind::Groom => {
-            if input.sunbeam_warmth > 0.40 {
+            if input.sunbeam_warmth > 0.40 && rng.next_f32() < 0.65 {
                 RoomAnchorId::SunbeamRug
             } else {
                 choose_rest_anchor(input.sunbeam_warmth, profile, rng)
             }
         }
-        IntentionKind::Patrol => choose_patrol_anchor(input.sunbeam_warmth, profile, rng),
+        IntentionKind::Patrol => {
+            choose_patrol_anchor(Some(prev_anchor), input.sunbeam_warmth, profile, rng)
+        }
     }
 }
 
@@ -1893,11 +2501,12 @@ fn choose_offline_anchor(
                 RoomAnchorId::Armchair
             }
         }
-        IntentionKind::Patrol => choose_patrol_anchor(sunbeam_warmth, profile, rng),
+        IntentionKind::Patrol => choose_patrol_anchor(None, sunbeam_warmth, profile, rng),
     }
 }
 
 fn choose_patrol_anchor(
+    exclude: Option<RoomAnchorId>,
     sunbeam_warmth: f32,
     profile: &BreedBehaviorProfile,
     rng: &mut Rng64,
@@ -1909,11 +2518,15 @@ fn choose_patrol_anchor(
         RoomAnchorId::SunbeamRug,
         RoomAnchorId::Armchair,
         RoomAnchorId::ScratchPost,
+        RoomAnchorId::TidyCorner,
     ];
     let mut best = RoomAnchorId::RoomCenter;
     let mut best_score = -1.0_f32;
     for anchor in spots {
-        let mut score = 0.25 + 0.40 * rng.next_f32();
+        if exclude == Some(anchor) {
+            continue;
+        }
+        let mut score = 0.25 + 0.45 * rng.next_f32();
         if anchor == RoomAnchorId::CardboardBox && has_quirk(profile, QuirkTag::BoxObsessive) {
             score += 0.30;
         }
@@ -2071,6 +2684,17 @@ mod tests {
             thermal_sunbeam: 0.78,
             water_curiosity: 0.55,
             perch_elevation: 0.82,
+            gait_speed_mul: 1.25,
+            voice_pitch_mul: 1.12,
+            voice_breathiness: 0.26,
+            purr_hz: 26.8,
+            init_trust: 0.38,
+            trust_gain_mul: 1.15,
+            belly_trust_gate: 0.72,
+            overstim_rate_mul: 0.92,
+            lap_flop_tendency: 0.72,
+            personal_space: 0.12,
+            grooming_freq_mul: 0.95,
         }
     }
 
@@ -2093,6 +2717,17 @@ mod tests {
             thermal_sunbeam: 0.72,
             water_curiosity: 0.40,
             perch_elevation: 0.22,
+            gait_speed_mul: 0.80,
+            voice_pitch_mul: 0.82,
+            voice_breathiness: 0.38,
+            purr_hz: 25.0,
+            init_trust: 0.26,
+            trust_gain_mul: 0.85,
+            belly_trust_gate: 0.90,
+            overstim_rate_mul: 1.05,
+            lap_flop_tendency: 0.30,
+            personal_space: 0.46,
+            grooming_freq_mul: 0.90,
         }
     }
 
@@ -2146,6 +2781,10 @@ mod tests {
             food_just_served: false,
             slow_blink_received: false,
             idle_user_secs: 2.0,
+            routine_bins: [1.0 / 48.0; 48],
+            sulk_timer_s: 0.0,
+            welcome_home_trigger: false,
+            call_target: None,
         }
     }
 
@@ -2663,5 +3302,114 @@ mod tests {
         let wake_out = wake_brain.step(&wake_input, &profile, &mut rng);
         assert_eq!(wake_out.posture, PostureState::StretchBow);
         assert_eq!(wake_out.action, ActionClip::StretchWake);
+    }
+
+    #[test]
+    fn v4_telegraph_cooldowns_night_window_toy_guard_welcome_home_and_probabilistic_drink_work() {
+        let profile = siamese_profile();
+        let mut rng = Rng64::new(7777);
+
+        let mut tele_brain = BrainState::new_at(RoomAnchorId::Armchair, (0.14, 0.65));
+        let mut call_input = base_input();
+        call_input.call_target = Some((0.76, 0.72));
+        let first = tele_brain.step(&call_input, &profile, &mut rng);
+        assert!(
+            first.telegraph_s > 0.20,
+            "entering distant call_to must telegraph before walking, got {}",
+            first.telegraph_s
+        );
+        assert!(
+            first.move_speed < 1.0e-5,
+            "cat must not move during pre-move telegraph"
+        );
+        assert_eq!(first.action, ActionClip::OrientLook);
+        assert!((first.look_target_x - 0.76).abs() < 1.0e-3);
+
+        call_input.call_target = None;
+        let mut started_moving = false;
+        for _ in 0..20 {
+            let out = tele_brain.step(&call_input, &profile, &mut rng);
+            if out.move_speed > 0.01 {
+                started_moving = true;
+                break;
+            }
+        }
+        assert!(
+            started_moving,
+            "cat must begin walking after telegraph finishes"
+        );
+
+        let mut night_input = base_input();
+        night_input.local_hour = 23.0;
+        night_input.sunbeam_warmth = 0.0;
+        night_input.crepuscular = 0.12;
+        night_input.room.toy_active = false;
+        let night_ctx = UtilityContext {
+            local_hour: night_input.local_hour,
+            crepuscular: night_input.crepuscular,
+            drives: &night_input.drives,
+            sleep_stage: SleepStage::Awake,
+            overstim_stage: 0,
+            room: &night_input.room,
+            sunbeam_warmth: 0.0,
+            user_present: true,
+            disengage_timer_s: 0.0,
+            sulk_timer_s: 0.0,
+            scratch_need: 0.0,
+            boredom: 0.2,
+            routine_bins: &night_input.routine_bins,
+            cooldown_s: &[0.0; INTENTION_COUNT],
+            last_completed: [None; 3],
+            offline: false,
+        };
+        assert_eq!(
+            score_play_stalk(&night_ctx, &profile),
+            0.0,
+            "PlayStalk must score 0.0 without an active toy"
+        );
+        assert_eq!(
+            score_intention(IntentionKind::ScratchPost, &night_ctx, &profile),
+            0.0,
+            "ScratchPost must score 0.0 when scratch_need is depleted"
+        );
+        let night_win = score_window_watch(&night_ctx, &profile);
+        assert!(
+            night_win < 0.28,
+            "night WindowWatch must stay low without daylight, got {night_win}"
+        );
+
+        let mut reunion_brain = BrainState::new_at(RoomAnchorId::SunbeamRug, (0.48, 0.70));
+        reunion_brain.intention = IntentionKind::Sleep;
+        reunion_brain.ritual_phase = 2;
+        let mut reunion_input = base_input();
+        reunion_input.welcome_home_trigger = true;
+        reunion_input.sleep_stage = SleepStage::LightNrem;
+        let reunion_out = reunion_brain.step(&reunion_input, &profile, &mut rng);
+        assert!(reunion_out.welcome_home_active);
+        assert_eq!(reunion_out.action, ActionClip::StretchWake);
+        assert_eq!(reunion_out.vocal_event, VocalKind::TrillGreet);
+        assert_eq!(
+            reunion_brain.pending_intention,
+            Some(IntentionKind::SeekPlayer)
+        );
+
+        let mut tapped = 0_u32;
+        let mut skipped_tap = 0_u32;
+        let bsh = british_shorthair_profile();
+        let drink_input = base_input();
+        for seed in 1_u64..=30 {
+            let mut db = BrainState::new_at(RoomAnchorId::WaterStation, (0.63, 0.85));
+            let mut drng = Rng64::new(seed * 17);
+            db.enter_intention(IntentionKind::Drink, &drink_input, &bsh, &mut drng);
+            if db.drink_will_tap {
+                tapped += 1;
+            } else {
+                skipped_tap += 1;
+            }
+        }
+        assert!(
+            tapped > 0 && skipped_tap > 0,
+            "PawTapWater must be probabilistic, not 100% forced: tapped={tapped}, skipped={skipped_tap}"
+        );
     }
 }

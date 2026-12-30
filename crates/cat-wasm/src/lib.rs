@@ -264,6 +264,27 @@ pub extern "C" fn cat_refresh_water() -> i32 {
     ffi_guard!({ with_sim_mut(true, CatSimulation::refresh_water) })
 }
 
+/// Refills the water station to full capacity (v4 canonical alias for `cat_refresh_water`).
+// ALLOW-GATE: thin WASM FFI boundary
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn cat_refill_water() -> i32 {
+    ffi_guard!({ with_sim_mut(true, CatSimulation::refresh_water) })
+}
+
+/// Advances the live simulation by `dt_secs` using the internal monotonic clock and refreshes the JSON snapshot buffer.
+// ALLOW-GATE: thin WASM FFI boundary
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn cat_step(dt_secs: f32) -> i32 {
+    ffi_guard!({
+        if !dt_secs.is_finite() || dt_secs < 0.0 {
+            return FfiStatus::InvalidArg.as_i32();
+        }
+        with_sim_mut(true, |sim| sim.step(dt_secs))
+    })
+}
+
 /// Toggles water placement between separated and near-food and refreshes the JSON snapshot buffer.
 // ALLOW-GATE: thin WASM FFI boundary
 #[allow(unsafe_code)]
@@ -325,7 +346,7 @@ pub extern "C" fn cat_set_toy(active: u32, x_norm: f32, y_norm: f32, speed: f32)
     })
 }
 
-/// Updates pointer coordinates, speed, petting flag, and anatomical petting `zone_id` (`0..=7`).
+/// Updates pointer coordinates, speed, petting flag, and anatomical petting `zone_id` (`0..=10`).
 // ALLOW-GATE: thin WASM FFI boundary
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -341,7 +362,7 @@ pub extern "C" fn cat_set_pointer(
             || !y_norm.is_finite()
             || !speed.is_finite()
             || speed < 0.0
-            || zone_id > 7
+            || zone_id > 10
         {
             return FfiStatus::InvalidArg.as_i32();
         }
@@ -349,6 +370,68 @@ pub extern "C" fn cat_set_pointer(
         with_sim_mut(false, |sim| {
             sim.set_pointer(x_norm, y_norm, speed, petting != 0, zone);
         })
+    })
+}
+
+/// Updates 3D drag-petting zone (`0..=10`), stroke speed, fur-grain direction dot (`-1..=1`), and active flag.
+// ALLOW-GATE: thin WASM FFI boundary
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn cat_set_pet_zone(zone_id: u32, speed: f32, dir_dot: f32, active: u32) -> i32 {
+    ffi_guard!({
+        if !speed.is_finite() || speed < 0.0 || !dir_dot.is_finite() || zone_id > 10 {
+            return FfiStatus::InvalidArg.as_i32();
+        }
+        let zone = PetZone::from_u32(zone_id);
+        with_sim_mut(false, |sim| {
+            sim.set_pet_zone(zone, speed, dir_dot, active != 0);
+        })
+    })
+}
+
+/// Calls the cat toward normalized room coordinates `(x_norm, y_norm)` with pre-move telegraphing.
+// ALLOW-GATE: thin WASM FFI boundary
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn cat_call_to(x_norm: f32, y_norm: f32) -> i32 {
+    ffi_guard!({
+        if !x_norm.is_finite() || !y_norm.is_finite() {
+            return FfiStatus::InvalidArg.as_i32();
+        }
+        with_sim_mut(true, |sim| sim.call_to(x_norm, y_norm))
+    })
+}
+
+/// Updates 3D world-space cursor gaze coordinates `(x, y, z)` and visibility flag (`0` or non-zero).
+// ALLOW-GATE: thin WASM FFI boundary
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn cat_set_pointer_3d(x: f32, y: f32, z: f32, visible: u32) -> i32 {
+    ffi_guard!({
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            return FfiStatus::InvalidArg.as_i32();
+        }
+        with_sim_mut(false, |sim| sim.set_pointer_3d(x, y, z, visible != 0))
+    })
+}
+
+/// Triggers a high-level companion action code (`0..=9`) and refreshes the JSON snapshot buffer.
+// ALLOW-GATE: thin WASM FFI boundary
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn cat_trigger_action(code: u32) -> i32 {
+    ffi_guard!({
+        let Ok(mut state) = STATE.lock() else {
+            return FfiStatus::InternalError.as_i32();
+        };
+        let Some(sim) = state.sim.as_mut() else {
+            return FfiStatus::NotInitialized.as_i32();
+        };
+        if !sim.trigger_action(code) {
+            return FfiStatus::InvalidArg.as_i32();
+        }
+        state.snapshot_json = sim.snapshot_json().into_bytes();
+        FfiStatus::Ok.as_i32()
     })
 }
 
@@ -606,7 +689,7 @@ mod tests {
             "\"room\":{",
             "\"audio\":{",
             "\"recap\":{",
-            "\"Orange Mackerel Tabby\"",
+            "\"Ragdoll\"",
         ] {
             assert!(
                 initial_json.contains(key),
@@ -640,18 +723,24 @@ mod tests {
         init_default(0);
 
         let expected_names = [
+            "Ragdoll",
+            "British Shorthair",
+            "British Longhair",
             "Orange Mackerel Tabby",
-            "Classic Brown Tabby",
+            "Doll Persian",
+            "Golden Chinchilla",
             "Tuxedo",
+            "Silver Chinchilla",
+            "Seal Himalayan",
+            "Classic Brown Tabby",
             "Calico",
             "Solid Black",
             "Russian Blue",
             "Siamese",
-            "British Shorthair",
         ];
 
         for (id, expected_name) in expected_names.iter().enumerate() {
-            let id_u32 = u32::try_from(id).expect("0..8 fits in u32");
+            let id_u32 = u32::try_from(id).expect("0..14 fits in u32");
             assert_eq!(cat_set_breed(id_u32), FfiStatus::Ok.as_i32());
             let snap = read_snapshot_string();
             assert!(
@@ -685,7 +774,7 @@ mod tests {
     #[test]
     fn care_room_toy_and_pointer_actions_update_state() {
         let _guard = lock_ffi_tests();
-        init_default(2);
+        init_default(6);
 
         assert_eq!(cat_serve_food(0), FfiStatus::Ok.as_i32());
         assert!(read_snapshot_string().contains("\"food_kind\":\"Wet\""));
@@ -734,7 +823,7 @@ mod tests {
         assert!(read_snapshot_string().contains("\"toy_active\":false"));
 
         let mut now_ms = BASE_UTC_MS;
-        for zone_id in 0..=7_u32 {
+        for zone_id in 0..=10_u32 {
             let petting = u32::from(zone_id != 0);
             assert_eq!(
                 cat_set_pointer(0.5, 0.65, 0.4, petting, zone_id),
@@ -774,7 +863,7 @@ mod tests {
     #[test]
     fn save_export_and_import_roundtrip_via_wasm_allocator() {
         let _guard = lock_ffi_tests();
-        init_default(5);
+        init_default(12);
 
         assert_eq!(cat_serve_food(2), FfiStatus::Ok.as_i32());
         assert_eq!(cat_toggle_water_placement(), FfiStatus::Ok.as_i32());
@@ -789,10 +878,10 @@ mod tests {
 
         assert_eq!(cat_export_save(), FfiStatus::Ok.as_i32());
         let saved = read_save_vec();
-        assert_eq!(saved.len(), 312, "CAT0 save payload must be 312 bytes");
+        assert_eq!(saved.len(), 332, "CAT0 v2 save payload must be 332 bytes");
         assert_eq!(&saved[0..4], b"CAT0");
 
-        init_default(0);
+        init_default(3);
         assert!(read_snapshot_string().contains("\"Orange Mackerel Tabby\""));
         assert!(
             cat_save_ptr().is_null() && cat_save_len() == 0,
@@ -833,14 +922,14 @@ mod tests {
         let _guard = lock_ffi_tests();
         let (lo, hi) = split_u64_ms(BASE_UTC_MS);
 
-        assert_eq!(cat_init(8, lo, hi, 0, 1), FfiStatus::InvalidArg.as_i32());
+        assert_eq!(cat_init(14, lo, hi, 0, 1), FfiStatus::InvalidArg.as_i32());
         assert_eq!(
             cat_init(0, lo, hi, 100_000, 1),
             FfiStatus::InvalidArg.as_i32()
         );
         assert!(cat_snapshot_ptr().is_null());
 
-        init_default(3);
+        init_default(10);
         let good_snap = read_snapshot_string();
         assert!(good_snap.contains("\"Calico\""));
 
@@ -852,6 +941,7 @@ mod tests {
             cat_tick(f32::INFINITY, lo, hi),
             FfiStatus::InvalidArg.as_i32()
         );
+        assert_eq!(cat_step(-0.1), FfiStatus::InvalidArg.as_i32());
         assert_eq!(cat_set_clock_hour(f32::NAN), FfiStatus::InvalidArg.as_i32());
         assert_eq!(
             cat_set_toy(1, f32::NAN, 0.5, 0.0),
@@ -862,7 +952,7 @@ mod tests {
             FfiStatus::InvalidArg.as_i32()
         );
         assert_eq!(
-            cat_set_pointer(0.5, 0.5, 0.2, 1, 8),
+            cat_set_pointer(0.5, 0.5, 0.2, 1, 11),
             FfiStatus::InvalidArg.as_i32()
         );
         assert_eq!(
@@ -873,6 +963,16 @@ mod tests {
             cat_set_pointer(0.5, 0.5, -0.5, 1, 1),
             FfiStatus::InvalidArg.as_i32()
         );
+        assert_eq!(
+            cat_set_pet_zone(11, 0.2, 1.0, 1),
+            FfiStatus::InvalidArg.as_i32()
+        );
+        assert_eq!(cat_call_to(f32::NAN, 0.5), FfiStatus::InvalidArg.as_i32());
+        assert_eq!(
+            cat_set_pointer_3d(f32::INFINITY, 0.0, 0.0, 1),
+            FfiStatus::InvalidArg.as_i32()
+        );
+        assert_eq!(cat_trigger_action(99), FfiStatus::InvalidArg.as_i32());
 
         // SAFETY: null pointer with non-zero length is rejected before dereferencing.
         let null_status = unsafe { cat_import_save(ptr::null(), 16, lo, hi) };
@@ -914,5 +1014,37 @@ mod tests {
             good_snap,
             "failed calls and corrupt imports must not clobber active simulation state"
         );
+    }
+
+    #[test]
+    fn v4_exports_step_pet_zone_call_to_pointer_3d_trigger_action_and_refill_water() {
+        let _guard = lock_ffi_tests();
+        init_default(4);
+
+        assert_eq!(cat_refill_water(), FfiStatus::Ok.as_i32());
+        assert!(read_snapshot_string().contains("\"Doll Persian\""));
+
+        assert_eq!(
+            cat_set_pointer_3d(0.30, 0.35, 0.90, 1),
+            FfiStatus::Ok.as_i32()
+        );
+        assert_eq!(cat_set_pet_zone(1, 0.25, 1.0, 1), FfiStatus::Ok.as_i32());
+        for _ in 0..30 {
+            assert_eq!(cat_step(0.05), FfiStatus::Ok.as_i32());
+        }
+        let after_chin = read_snapshot_string();
+        assert!(after_chin.contains("\"audio_events\":["));
+        assert!(after_chin.contains("\"eye_yaw\":"));
+        assert!(after_chin.contains("\"eyelid_up_l\":"));
+        assert!(after_chin.contains("\"tail_hook\":"));
+
+        assert_eq!(cat_set_pet_zone(0, 0.0, 1.0, 0), FfiStatus::Ok.as_i32());
+        assert_eq!(cat_call_to(0.80, 0.72), FfiStatus::Ok.as_i32());
+        assert_eq!(cat_step(0.05), FfiStatus::Ok.as_i32());
+        let after_call = read_snapshot_string();
+        assert!(after_call.contains("\"target_x\":0.8"));
+
+        assert_eq!(cat_trigger_action(6), FfiStatus::Ok.as_i32());
+        assert_eq!(cat_step(0.05), FfiStatus::Ok.as_i32());
     }
 }

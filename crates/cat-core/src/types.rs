@@ -1,50 +1,103 @@
-/// Identifier for the eight playable cat breed archetypes.
+/// Identifier for the nine canonical studio/desktop breed archetypes (`0..=8`) plus five legacy save archetypes (`9..=13`).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum BreedArchetypeId {
     #[default]
-    OrangeMackerelTabby = 0,
-    ClassicBrownTabby = 1,
-    Tuxedo = 2,
-    Calico = 3,
-    SolidBlack = 4,
-    RussianBlue = 5,
-    Siamese = 6,
-    BritishShorthair = 7,
+    Ragdoll = 0,
+    BritishShorthair = 1,
+    BritishLonghair = 2,
+    OrangeMackerelTabby = 3,
+    DollPersian = 4,
+    GoldenChinchilla = 5,
+    Tuxedo = 6,
+    SilverChinchilla = 7,
+    SealHimalayan = 8,
+    ClassicBrownTabby = 9,
+    Calico = 10,
+    SolidBlack = 11,
+    RussianBlue = 12,
+    Siamese = 13,
 }
 
 impl BreedArchetypeId {
-    /// All breed archetypes in canonical wire-ID order (`0..=7`).
-    pub const ALL: [Self; 8] = [
+    /// The nine canonical studio/desktop breed archetypes (`0..=8`).
+    pub const CANONICAL: [Self; 9] = [
+        Self::Ragdoll,
+        Self::BritishShorthair,
+        Self::BritishLonghair,
         Self::OrangeMackerelTabby,
-        Self::ClassicBrownTabby,
+        Self::DollPersian,
+        Self::GoldenChinchilla,
         Self::Tuxedo,
+        Self::SilverChinchilla,
+        Self::SealHimalayan,
+    ];
+
+    /// All breed archetypes in canonical + legacy wire-ID order (`0..=13`).
+    pub const ALL: [Self; 14] = [
+        Self::Ragdoll,
+        Self::BritishShorthair,
+        Self::BritishLonghair,
+        Self::OrangeMackerelTabby,
+        Self::DollPersian,
+        Self::GoldenChinchilla,
+        Self::Tuxedo,
+        Self::SilverChinchilla,
+        Self::SealHimalayan,
+        Self::ClassicBrownTabby,
         Self::Calico,
         Self::SolidBlack,
         Self::RussianBlue,
         Self::Siamese,
-        Self::BritishShorthair,
     ];
 
-    /// Decodes a breed archetype from its FFI/wire `u32` identifier.
+    /// Decodes a breed archetype from its FFI/wire `u32` identifier (`0..=8` canonical, `9..=13` legacy).
     #[must_use]
     pub const fn from_u32(v: u32) -> Option<Self> {
         match v {
-            0 => Some(Self::OrangeMackerelTabby),
-            1 => Some(Self::ClassicBrownTabby),
-            2 => Some(Self::Tuxedo),
-            3 => Some(Self::Calico),
-            4 => Some(Self::SolidBlack),
-            5 => Some(Self::RussianBlue),
-            6 => Some(Self::Siamese),
-            7 => Some(Self::BritishShorthair),
+            0 => Some(Self::Ragdoll),
+            1 => Some(Self::BritishShorthair),
+            2 => Some(Self::BritishLonghair),
+            3 => Some(Self::OrangeMackerelTabby),
+            4 => Some(Self::DollPersian),
+            5 => Some(Self::GoldenChinchilla),
+            6 => Some(Self::Tuxedo),
+            7 => Some(Self::SilverChinchilla),
+            8 => Some(Self::SealHimalayan),
+            9 => Some(Self::ClassicBrownTabby),
+            10 => Some(Self::Calico),
+            11 => Some(Self::SolidBlack),
+            12 => Some(Self::RussianBlue),
+            13 => Some(Self::Siamese),
             _ => None,
         }
     }
 
-    /// Decodes a breed archetype from its `u8` wire identifier.
+    /// Decodes a breed archetype from its `u8` wire identifier (`0..=13`).
     #[must_use]
     pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Ragdoll),
+            1 => Some(Self::BritishShorthair),
+            2 => Some(Self::BritishLonghair),
+            3 => Some(Self::OrangeMackerelTabby),
+            4 => Some(Self::DollPersian),
+            5 => Some(Self::GoldenChinchilla),
+            6 => Some(Self::Tuxedo),
+            7 => Some(Self::SilverChinchilla),
+            8 => Some(Self::SealHimalayan),
+            9 => Some(Self::ClassicBrownTabby),
+            10 => Some(Self::Calico),
+            11 => Some(Self::SolidBlack),
+            12 => Some(Self::RussianBlue),
+            13 => Some(Self::Siamese),
+            _ => None,
+        }
+    }
+
+    /// Decodes a legacy `CAT0` v1 `u8` breed identifier (`0..=7`) to its matching variant.
+    #[must_use]
+    pub const fn from_legacy_v1_u8(v: u8) -> Option<Self> {
         match v {
             0 => Some(Self::OrangeMackerelTabby),
             1 => Some(Self::ClassicBrownTabby),
@@ -58,18 +111,24 @@ impl BreedArchetypeId {
         }
     }
 
-    /// Returns the canonical `u8` wire identifier (`0..=7`).
+    /// Returns the canonical `u8` wire identifier (`0..=13`).
     #[must_use]
     pub const fn as_u8(self) -> u8 {
         match self {
-            Self::OrangeMackerelTabby => 0,
-            Self::ClassicBrownTabby => 1,
-            Self::Tuxedo => 2,
-            Self::Calico => 3,
-            Self::SolidBlack => 4,
-            Self::RussianBlue => 5,
-            Self::Siamese => 6,
-            Self::BritishShorthair => 7,
+            Self::Ragdoll => 0,
+            Self::BritishShorthair => 1,
+            Self::BritishLonghair => 2,
+            Self::OrangeMackerelTabby => 3,
+            Self::DollPersian => 4,
+            Self::GoldenChinchilla => 5,
+            Self::Tuxedo => 6,
+            Self::SilverChinchilla => 7,
+            Self::SealHimalayan => 8,
+            Self::ClassicBrownTabby => 9,
+            Self::Calico => 10,
+            Self::SolidBlack => 11,
+            Self::RussianBlue => 12,
+            Self::Siamese => 13,
         }
     }
 }
@@ -77,14 +136,20 @@ impl BreedArchetypeId {
 /// Procedural coat pattern family rendered by the visual layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CoatPattern {
+    BicolorColorpoint,
+    SolidPlush,
+    CreamPlush,
     MackerelTabby,
-    ClassicTabby,
+    SolidWhite,
+    GoldenShaded,
     Tuxedo,
+    SilverChinchilla,
+    SealPoint,
+    ClassicTabby,
     Calico,
     SolidBlack,
     RussianBlue,
     Colorpoint,
-    SolidPlush,
 }
 
 impl CoatPattern {
@@ -92,14 +157,20 @@ impl CoatPattern {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::BicolorColorpoint => "BicolorColorpoint",
+            Self::SolidPlush => "SolidPlush",
+            Self::CreamPlush => "CreamPlush",
             Self::MackerelTabby => "MackerelTabby",
-            Self::ClassicTabby => "ClassicTabby",
+            Self::SolidWhite => "SolidWhite",
+            Self::GoldenShaded => "GoldenShaded",
             Self::Tuxedo => "Tuxedo",
+            Self::SilverChinchilla => "SilverChinchilla",
+            Self::SealPoint => "SealPoint",
+            Self::ClassicTabby => "ClassicTabby",
             Self::Calico => "Calico",
             Self::SolidBlack => "SolidBlack",
             Self::RussianBlue => "RussianBlue",
             Self::Colorpoint => "Colorpoint",
-            Self::SolidPlush => "SolidPlush",
         }
     }
 }
@@ -117,6 +188,10 @@ pub enum QuirkTag {
     VelcroShadow,
     GentleBoundary,
     QuietCompanion,
+    LapMelter,
+    BiscuitMaker,
+    PhantomBurier,
+    VisualOrient,
 }
 
 impl QuirkTag {
@@ -134,6 +209,10 @@ impl QuirkTag {
             Self::VelcroShadow => "VelcroShadow",
             Self::GentleBoundary => "GentleBoundary",
             Self::QuietCompanion => "QuietCompanion",
+            Self::LapMelter => "LapMelter",
+            Self::BiscuitMaker => "BiscuitMaker",
+            Self::PhantomBurier => "PhantomBurier",
+            Self::VisualOrient => "VisualOrient",
         }
     }
 }
@@ -146,6 +225,7 @@ pub struct CatVisualGenome {
     pub secondary_rgb: [u8; 3],
     pub belly_rgb: [u8; 3],
     pub eye_rgb: [u8; 3],
+    pub eye_rgb_right: [u8; 3],
     pub nose_rgb: [u8; 3],
     pub white_spotting: f32,
     pub colorpoint: f32,
@@ -156,7 +236,7 @@ pub struct CatVisualGenome {
     pub fur_plushness: f32,
 }
 
-/// Temperament and ethological bias profile for a cat archetype.
+/// Temperament, locomotion, voice, bond, and ethological bias profile for a cat archetype.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BreedBehaviorProfile {
     pub id: BreedArchetypeId,
@@ -172,6 +252,17 @@ pub struct BreedBehaviorProfile {
     pub thermal_sunbeam: f32,
     pub water_curiosity: f32,
     pub perch_elevation: f32,
+    pub gait_speed_mul: f32,
+    pub voice_pitch_mul: f32,
+    pub voice_breathiness: f32,
+    pub purr_hz: f32,
+    pub init_trust: f32,
+    pub trust_gain_mul: f32,
+    pub belly_trust_gate: f32,
+    pub overstim_rate_mul: f32,
+    pub lap_flop_tendency: f32,
+    pub personal_space: f32,
+    pub grooming_freq_mul: f32,
 }
 
 /// Named spatial anchor spots within the room corner.
@@ -405,6 +496,8 @@ pub enum ActionClip {
     StretchWake,
     BatToy,
     GentlePawPush,
+    CuriosityFreeze,
+    OrientLook,
 }
 
 impl ActionClip {
@@ -425,6 +518,8 @@ impl ActionClip {
             Self::StretchWake => "StretchWake",
             Self::BatToy => "BatToy",
             Self::GentlePawPush => "GentlePawPush",
+            Self::CuriosityFreeze => "CuriosityFreeze",
+            Self::OrientLook => "OrientLook",
         }
     }
 }
@@ -650,7 +745,7 @@ impl LampMode {
     }
 }
 
-/// Anatomical petting target zone hit-tested by the pointer.
+/// Anatomical petting target zone hit-tested by the pointer (`0=None`, `1..=10` anatomical zones).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum PetZone {
@@ -663,10 +758,27 @@ pub enum PetZone {
     TailBase = 5,
     Belly = 6,
     Paws = 7,
+    Ears = 8,
+    NeckChest = 9,
+    TailShaft = 10,
 }
 
 impl PetZone {
-    /// Decodes a petting zone from its FFI `u32` code, mapping unknown codes to `Self::None`.
+    /// All ten anatomical petting zones (excluding `None`).
+    pub const ANATOMICAL: [Self; 10] = [
+        Self::Chin,
+        Self::Cheek,
+        Self::Forehead,
+        Self::Back,
+        Self::TailBase,
+        Self::Belly,
+        Self::Paws,
+        Self::Ears,
+        Self::NeckChest,
+        Self::TailShaft,
+    ];
+
+    /// Decodes a petting zone from its FFI `u32` code (`0..=10`), mapping unknown codes to `Self::None`.
     #[must_use]
     pub const fn from_u32(v: u32) -> Self {
         match v {
@@ -677,11 +789,14 @@ impl PetZone {
             5 => Self::TailBase,
             6 => Self::Belly,
             7 => Self::Paws,
+            8 => Self::Ears,
+            9 => Self::NeckChest,
+            10 => Self::TailShaft,
             _ => Self::None,
         }
     }
 
-    /// Returns the canonical `u8` zone identifier (`0..=7`).
+    /// Returns the canonical `u8` zone identifier (`0..=10`).
     #[must_use]
     pub const fn as_u8(self) -> u8 {
         match self {
@@ -693,6 +808,9 @@ impl PetZone {
             Self::TailBase => 5,
             Self::Belly => 6,
             Self::Paws => 7,
+            Self::Ears => 8,
+            Self::NeckChest => 9,
+            Self::TailShaft => 10,
         }
     }
 }
@@ -755,6 +873,92 @@ impl FoleyKind {
     }
 }
 
+/// Acoustic room surface tag paired with foley and paw-step audio events.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum SurfaceKind {
+    #[default]
+    Wood = 0,
+    WovenRug = 1,
+    Ceramic = 2,
+    Sisal = 3,
+    Cardboard = 4,
+    Cloth = 5,
+}
+
+impl SurfaceKind {
+    /// Returns the wire string name for JSON snapshots.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Wood => "Wood",
+            Self::WovenRug => "WovenRug",
+            Self::Ceramic => "Ceramic",
+            Self::Sisal => "Sisal",
+            Self::Cardboard => "Cardboard",
+            Self::Cloth => "Cloth",
+        }
+    }
+}
+
+/// Tagged audio event kind stored inside the 8-slot audio event ring buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AudioEventKind {
+    Vocal(VocalKind),
+    Foley(FoleyKind),
+}
+
+impl Default for AudioEventKind {
+    fn default() -> Self {
+        Self::Vocal(VocalKind::None)
+    }
+}
+
+impl AudioEventKind {
+    /// Returns the wire string name for this vocal or foley event.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Vocal(v) => v.as_str(),
+            Self::Foley(f) => f.as_str(),
+        }
+    }
+
+    /// Returns `"vocal"` or `"foley"` for audio router dispatch.
+    #[must_use]
+    pub const fn category_str(self) -> &'static str {
+        match self {
+            Self::Vocal(_) => "vocal",
+            Self::Foley(_) => "foley",
+        }
+    }
+}
+
+/// Maximum number of sequenced audio events retained in the rolling `AudioSnapshot` ring buffer.
+pub const MAX_AUDIO_EVENTS: usize = 8;
+
+/// Single sequenced vocal or foley audio event emitted without loss.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioEvent {
+    pub seq: u32,
+    pub kind: AudioEventKind,
+    pub surface: SurfaceKind,
+    pub intensity: f32,
+    pub pitch_mul: f32,
+}
+
+impl Default for AudioEvent {
+    fn default() -> Self {
+        Self {
+            seq: 0,
+            kind: AudioEventKind::default(),
+            surface: SurfaceKind::Wood,
+            intensity: 0.0,
+            pitch_mul: 1.0,
+        }
+    }
+}
+
 /// Maximum number of active decaying fur-deflection strokes kept per frame.
 pub const MAX_FUR_STROKES: usize = 16;
 
@@ -768,18 +972,40 @@ pub struct FurStroke {
     pub age_secs: f32,
 }
 
-/// Per-frame pointer and toy stimuli supplied from the frontend.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// Per-frame pointer, 3D gaze target, petting direction, and toy stimuli supplied from the frontend.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SensoryInput {
     pub pointer_x: f32,
     pub pointer_y: f32,
     pub pointer_speed: f32,
+    pub pointer_valid: bool,
+    pub pointer_3d: Option<[f32; 3]>,
     pub petting: bool,
     pub pet_zone: PetZone,
+    pub pet_dir_dot: f32,
     pub toy_active: bool,
     pub toy_x: f32,
     pub toy_y: f32,
     pub toy_speed: f32,
+}
+
+impl Default for SensoryInput {
+    fn default() -> Self {
+        Self {
+            pointer_x: 0.0,
+            pointer_y: 0.0,
+            pointer_speed: 0.0,
+            pointer_valid: false,
+            pointer_3d: None,
+            petting: false,
+            pet_zone: PetZone::None,
+            pet_dir_dot: 1.0,
+            toy_active: false,
+            toy_x: 0.0,
+            toy_y: 0.0,
+            toy_speed: 0.0,
+        }
+    }
 }
 
 /// Circadian clock, solar sunbeam geometry, and lighting snapshot.
@@ -798,7 +1024,7 @@ pub struct TimeSnapshot {
     pub days_together: u32,
 }
 
-/// Wire snapshot describing the active breed's identity, coat, and morphology.
+/// Wire snapshot describing the active breed's identity, coat, morphology, and voice/gait traits.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BreedSnapshot {
     pub id: BreedArchetypeId,
@@ -809,6 +1035,7 @@ pub struct BreedSnapshot {
     pub secondary_rgb: [u8; 3],
     pub belly_rgb: [u8; 3],
     pub eye_rgb: [u8; 3],
+    pub eye_rgb_right: [u8; 3],
     pub nose_rgb: [u8; 3],
     pub white_spotting: f32,
     pub colorpoint: f32,
@@ -817,6 +1044,13 @@ pub struct BreedSnapshot {
     pub ear_scale: f32,
     pub body_stockiness: f32,
     pub fur_plushness: f32,
+    pub gait_speed_mul: f32,
+    pub voice_pitch_mul: f32,
+    pub voice_breathiness: f32,
+    pub purr_hz: f32,
+    pub lap_flop_tendency: f32,
+    pub personal_space: f32,
+    pub grooming_freq_mul: f32,
 }
 
 impl BreedSnapshot {
@@ -835,6 +1069,7 @@ impl BreedSnapshot {
             secondary_rgb: genome.secondary_rgb,
             belly_rgb: genome.belly_rgb,
             eye_rgb: genome.eye_rgb,
+            eye_rgb_right: genome.eye_rgb_right,
             nose_rgb: genome.nose_rgb,
             white_spotting: genome.white_spotting,
             colorpoint: genome.colorpoint,
@@ -843,11 +1078,18 @@ impl BreedSnapshot {
             ear_scale: genome.ear_scale,
             body_stockiness: genome.body_stockiness,
             fur_plushness: genome.fur_plushness,
+            gait_speed_mul: profile.gait_speed_mul,
+            voice_pitch_mul: profile.voice_pitch_mul,
+            voice_breathiness: profile.voice_breathiness,
+            purr_hz: profile.purr_hz,
+            lap_flop_tendency: profile.lap_flop_tendency,
+            personal_space: profile.personal_space,
+            grooming_freq_mul: profile.grooming_freq_mul,
         }
     }
 }
 
-/// Full visual pose, facial expression, and micro-motion state of the cat.
+/// Full visual pose, facial expression, pre-move telegraphing, and micro-motion state of the cat.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CatVisualSnapshot {
     pub x: f32,
@@ -881,6 +1123,34 @@ pub struct CatVisualSnapshot {
     pub body_tension: f32,
     pub overstim_stage: u8,
     pub fur_strokes: Vec<FurStroke>,
+    pub eye_yaw: f32,
+    pub eye_pitch: f32,
+    pub head_yaw: f32,
+    pub head_pitch: f32,
+    pub head_roll: f32,
+    pub ear_l_yaw: f32,
+    pub ear_l_pitch: f32,
+    pub ear_r_yaw: f32,
+    pub ear_r_pitch: f32,
+    pub eyelid_up_l: f32,
+    pub eyelid_up_r: f32,
+    pub eyelid_lo_l: f32,
+    pub eyelid_lo_r: f32,
+    pub tail_hook: f32,
+    pub tail_tip_flick: f32,
+    pub tail_tuck: f32,
+    pub breath_expand: f32,
+    pub jaw_open: f32,
+    pub skin_ripple: f32,
+    pub target_x: f32,
+    pub target_y: f32,
+    pub look_target_x: f32,
+    pub look_target_y: f32,
+    pub telegraph_s: f32,
+    pub move_speed: f32,
+    pub action_phase: f32,
+    pub sulk_timer_s: f32,
+    pub welcome_home_active: bool,
 }
 
 /// Internal homeostatic drives, affective valence/arousal, and bond state.
@@ -917,7 +1187,7 @@ pub struct RoomSnapshot {
     pub tray_tidy: f32,
 }
 
-/// Continuous purr/breathing parameters and sequenced vocal/foley events.
+/// Continuous purr/breathing parameters, legacy scalar slots, and 8-slot rolling `AudioEvent` ring buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AudioSnapshot {
     pub purr_intensity: f32,
@@ -927,6 +1197,17 @@ pub struct AudioSnapshot {
     pub vocal_seq: u32,
     pub foley_event: FoleyKind,
     pub foley_seq: u32,
+    pub audio_events: [AudioEvent; MAX_AUDIO_EVENTS],
+    pub audio_event_count: u8,
+}
+
+impl AudioSnapshot {
+    /// Returns the active slice of buffered audio events in ascending monotonic `seq` order.
+    #[must_use]
+    pub fn active_audio_events(&self) -> &[AudioEvent] {
+        let len = usize::from(self.audio_event_count).min(MAX_AUDIO_EVENTS);
+        self.audio_events.get(..len).unwrap_or(&[])
+    }
 }
 
 /// Human-readable status, offline recap, and overstimulation warning cues.
@@ -991,15 +1272,26 @@ mod tests {
 
     #[test]
     fn breed_archetype_round_trips_all_eight_variants() {
+        assert_eq!(BreedArchetypeId::CANONICAL.len(), 9);
+        assert_eq!(BreedArchetypeId::ALL.len(), 14);
         for (idx, breed) in BreedArchetypeId::ALL.into_iter().enumerate() {
-            let expected_u8 = u8::try_from(idx).expect("8 breeds fit in u8");
+            let expected_u8 = u8::try_from(idx).expect("14 breeds fit in u8");
             let expected_u32 = u32::from(expected_u8);
             assert_eq!(breed.as_u8(), expected_u8);
             assert_eq!(BreedArchetypeId::from_u8(expected_u8), Some(breed));
             assert_eq!(BreedArchetypeId::from_u32(expected_u32), Some(breed));
         }
-        assert_eq!(BreedArchetypeId::from_u8(8), None);
-        assert_eq!(BreedArchetypeId::from_u32(8), None);
+        assert_eq!(
+            BreedArchetypeId::from_legacy_v1_u8(0),
+            Some(BreedArchetypeId::OrangeMackerelTabby)
+        );
+        assert_eq!(
+            BreedArchetypeId::from_legacy_v1_u8(7),
+            Some(BreedArchetypeId::BritishShorthair)
+        );
+        assert_eq!(BreedArchetypeId::from_legacy_v1_u8(8), None);
+        assert_eq!(BreedArchetypeId::from_u8(14), None);
+        assert_eq!(BreedArchetypeId::from_u32(14), None);
         assert_eq!(BreedArchetypeId::from_u32(u32::MAX), None);
     }
 
@@ -1117,13 +1409,16 @@ mod tests {
             PetZone::TailBase,
             PetZone::Belly,
             PetZone::Paws,
+            PetZone::Ears,
+            PetZone::NeckChest,
+            PetZone::TailShaft,
         ];
         for (idx, zone) in expected_zones.into_iter().enumerate() {
-            let code = u8::try_from(idx).expect("8 pet zones fit in u8");
+            let code = u8::try_from(idx).expect("11 pet zones fit in u8");
             assert_eq!(zone.as_u8(), code);
             assert_eq!(PetZone::from_u32(u32::from(code)), zone);
         }
-        assert_eq!(PetZone::from_u32(8), PetZone::None);
+        assert_eq!(PetZone::from_u32(11), PetZone::None);
         assert_eq!(PetZone::from_u32(999), PetZone::None);
     }
 
@@ -1132,10 +1427,14 @@ mod tests {
         assert_eq!(CoatPattern::MackerelTabby.as_str(), "MackerelTabby");
         assert_eq!(CoatPattern::Colorpoint.as_str(), "Colorpoint");
         assert_eq!(CoatPattern::SolidPlush.as_str(), "SolidPlush");
+        assert_eq!(CoatPattern::BicolorColorpoint.as_str(), "BicolorColorpoint");
         assert_eq!(QuirkTag::SunbeamChaser.as_str(), "SunbeamChaser");
         assert_eq!(QuirkTag::QuietCompanion.as_str(), "QuietCompanion");
+        assert_eq!(QuirkTag::LapMelter.as_str(), "LapMelter");
         assert_eq!(ActionClip::None.as_str(), "None");
         assert_eq!(ActionClip::GentlePawPush.as_str(), "GentlePawPush");
+        assert_eq!(ActionClip::CuriosityFreeze.as_str(), "CuriosityFreeze");
+        assert_eq!(ActionClip::OrientLook.as_str(), "OrientLook");
         assert_eq!(BlinkMode::Normal.as_str(), "Normal");
         assert_eq!(BlinkMode::SlowBlink.as_str(), "SlowBlink");
         assert_eq!(BlinkMode::RemFlutter.as_str(), "RemFlutter");
@@ -1143,7 +1442,17 @@ mod tests {
         assert_eq!(VocalKind::HissSoft.as_str(), "HissSoft");
         assert_eq!(FoleyKind::KibbleCrunch.as_str(), "KibbleCrunch");
         assert_eq!(FoleyKind::PawStep.as_str(), "PawStep");
+        assert_eq!(SurfaceKind::WovenRug.as_str(), "WovenRug");
+        assert_eq!(
+            AudioEventKind::Vocal(VocalKind::TrillGreet).category_str(),
+            "vocal"
+        );
+        assert_eq!(
+            AudioEventKind::Foley(FoleyKind::PawStep).category_str(),
+            "foley"
+        );
         assert_eq!(MAX_FUR_STROKES, 16);
+        assert_eq!(MAX_AUDIO_EVENTS, 8);
     }
 
     #[test]
@@ -1196,6 +1505,17 @@ mod tests {
             thermal_sunbeam: 0.85,
             water_curiosity: 0.50,
             perch_elevation: 0.85,
+            gait_speed_mul: 1.25,
+            voice_pitch_mul: 1.12,
+            voice_breathiness: 0.25,
+            purr_hz: 26.8,
+            init_trust: 0.36,
+            trust_gain_mul: 1.15,
+            belly_trust_gate: 0.72,
+            overstim_rate_mul: 0.92,
+            lap_flop_tendency: 0.75,
+            personal_space: 0.12,
+            grooming_freq_mul: 0.95,
         };
         let genome = CatVisualGenome {
             coat_pattern: CoatPattern::Colorpoint,
@@ -1203,6 +1523,7 @@ mod tests {
             secondary_rgb: [66, 52, 44],
             belly_rgb: [244, 238, 226],
             eye_rgb: [76, 152, 228],
+            eye_rgb_right: [76, 152, 228],
             nose_rgb: [72, 56, 50],
             white_spotting: 0.0,
             colorpoint: 0.95,
@@ -1217,6 +1538,8 @@ mod tests {
         assert_eq!(snap.name, "Siamese");
         assert_eq!(snap.coat_pattern, CoatPattern::Colorpoint);
         assert_eq!(snap.eye_rgb, [76, 152, 228]);
+        assert_eq!(snap.eye_rgb_right, [76, 152, 228]);
         assert!((snap.ear_scale - 1.25).abs() < f32::EPSILON);
+        assert!((snap.gait_speed_mul - 1.25).abs() < f32::EPSILON);
     }
 }

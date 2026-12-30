@@ -2,22 +2,26 @@ use std::f32::consts::{PI, TAU};
 
 use crate::types::{
     ActionClip, BlinkMode, CatVisualSnapshot, FurStroke, IntentionKind, MAX_FUR_STROKES, PetZone,
-    PostureState, Rng64, RoomAnchorId, SensoryInput, SleepStage,
+    PostureState, Rng64, RoomAnchorId, SensoryInput, SleepStage, VocalKind,
 };
 
-const SLOW_BLINK_DURATION_SECS: f32 = 1.6;
-const FUR_STROKE_LIFETIME_SECS: f32 = 3.5;
-const FUR_STROKE_DECAY_RATE: f32 = 0.95;
-const FUR_STROKE_MIN_STRENGTH: f32 = 0.02;
-const FUR_STROKE_COOLDOWN_SECS: f32 = 0.12;
-const BASELINE_COAT_GLOSS: f32 = 0.55;
+const MAX_SPRING_DT_SECS: f32 = 0.25;
+const NATURAL_BLINK_DURATION_SECS: f32 = 0.20;
+const SLOW_BLINK_DURATION_SECS: f32 = 1.60;
+const REM_TWITCH_DURATION_SECS: f32 = 0.40;
+const FUR_STROKE_MAX_AGE_SECS: f32 = 3.50;
+const FUR_STROKE_DECAY_TAU_SECS: f32 = 1.25;
+const FUR_STROKE_SAMPLE_INTERVAL_SECS: f32 = 0.06;
+const SKIN_RIPPLE_DURATION_SECS: f32 = 0.55;
+const EAR_FLICK_DURATION_SECS: f32 = 0.14;
+const TAIL_FLICK_DURATION_SECS: f32 = 0.75;
+const PUPIL_MIN: f32 = 0.18;
+const PUPIL_MAX: f32 = 0.92;
 
-/// Timestep-independent analytical critically-damped scalar spring.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// Exact analytic critically damped second-order spring (`zeta = 1.0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DampedSpring {
-    /// Current spring position.
     pub pos: f32,
-    /// Current spring velocity in units per second.
     pub vel: f32,
 }
 
@@ -31,33 +35,39 @@ impl DampedSpring {
         }
     }
 
-    /// Advances the spring analytically toward `target` with angular frequency `omega` over `dt_secs`.
-    pub fn step(&mut self, target: f32, omega: f32, dt_secs: f32) {
-        if !target.is_finite()
-            || !omega.is_finite()
-            || !dt_secs.is_finite()
-            || omega <= 0.0
-            || dt_secs <= 0.0
+    /// Advances the spring analytically toward `target` with angular stiffness `omega` over `dt`.
+    pub fn step(&mut self, target: f32, omega: f32, dt: f32) {
+        if !target.is_finite() || !omega.is_finite() || !dt.is_finite() || dt <= 0.0 || omega <= 0.0
         {
             return;
         }
-        let offset = self.pos - target;
-        let coeff = self.vel + omega * offset;
-        let decay = (-omega * dt_secs).exp();
-        self.pos = decay * (offset + coeff * dt_secs) + target;
-        self.vel = decay * (self.vel - omega * coeff * dt_secs);
-    }
-
-    /// Immediately resets position to `value` with zero velocity.
-    pub fn snap(&mut self, value: f32) {
-        if value.is_finite() {
-            self.pos = value;
+        let clamped_dt = dt.min(MAX_SPRING_DT_SECS);
+        let diff = self.pos - target;
+        let decay = (-omega * clamped_dt).exp();
+        let coeff = self.vel + omega * diff;
+        let next_pos = target + (diff + coeff * clamped_dt) * decay;
+        let next_vel = (self.vel - omega * coeff * clamped_dt) * decay;
+        if next_pos.is_finite() && next_vel.is_finite() {
+            self.pos = next_pos;
+            self.vel = next_vel;
+        } else {
+            self.pos = target;
             self.vel = 0.0;
         }
     }
+
+    /// Immediately resets position to `value` and zeroes velocity.
+    pub fn snap(&mut self, value: f32) {
+        if value.is_finite() {
+            self.pos = value;
+        }
+        self.vel = 0.0;
+    }
 }
 
-/// Per-frame behavioral, lighting, affective, and sensory inputs for feline biomechanics.
+/// Per-tick world, brain, physiological, and sensory inputs consumed by [`BiomechState::step`].
+// ALLOW-GATE: BiomechInput mirrors the four independent boolean flags passed from CatSimulation.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BiomechInput {
     pub dt_secs: f32,
@@ -77,12 +87,25 @@ pub struct BiomechInput {
     pub valence: f32,
     pub trust: f32,
     pub hunger: f32,
+    pub grooming_need: f32,
+    pub social_need: f32,
+    pub sleep_pressure: f32,
+    pub target_x: f32,
+    pub target_y: f32,
+    pub look_target_x: f32,
+    pub look_target_y: f32,
+    pub telegraph_s: f32,
+    pub move_speed: f32,
+    pub action_phase: f32,
+    pub vocal_event: VocalKind,
+    pub sulk_timer_s: f32,
+    pub welcome_home_active: bool,
     pub sensory: SensoryInput,
     pub slow_blink_trigger: bool,
     pub brush_boost: bool,
 }
 
-/// Visual and continuous audio-coupling outputs produced by a single biomechanical step.
+/// Per-tick visual snapshot and synchronized continuous audio parameters produced by [`BiomechState::step`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct BiomechOutput {
     pub cat: CatVisualSnapshot,
@@ -91,50 +114,85 @@ pub struct BiomechOutput {
     pub breathing_phase: f32,
 }
 
-/// Persistent spring, micro-oscillator, and tactile fur-stroke state for a cat.
+/// Persistent procedural biomechanics, 8-channel `MicroLifeScheduler`, and tactile fur memory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BiomechState {
     pupil_dilation: DampedSpring,
-    eyelid_open: DampedSpring,
+    eyelid_up_l: DampedSpring,
+    eyelid_up_r: DampedSpring,
+    eyelid_lo_l: DampedSpring,
+    eyelid_lo_r: DampedSpring,
     gaze_x: DampedSpring,
     gaze_y: DampedSpring,
-    ear_left: DampedSpring,
-    ear_right: DampedSpring,
+    eye_yaw: DampedSpring,
+    eye_pitch: DampedSpring,
+    head_yaw: DampedSpring,
+    head_pitch: DampedSpring,
+    head_roll: DampedSpring,
+    ear_left_angle: DampedSpring,
+    ear_right_angle: DampedSpring,
+    ear_l_yaw: DampedSpring,
+    ear_l_pitch: DampedSpring,
+    ear_r_yaw: DampedSpring,
+    ear_r_pitch: DampedSpring,
     ear_flatten: DampedSpring,
     whisker_spread: DampedSpring,
     tail_elevation: DampedSpring,
     tail_curl: DampedSpring,
+    tail_hook: DampedSpring,
+    tail_tuck: DampedSpring,
     tail_puff: DampedSpring,
-    tail_sway_amp: DampedSpring,
-    body_tension: DampedSpring,
+    tail_sway: DampedSpring,
     breathing_bpm: DampedSpring,
+    coat_gloss: DampedSpring,
+    body_tension: DampedSpring,
     purr_intensity: DampedSpring,
     solicitation_weight: DampedSpring,
+    jaw_open: DampedSpring,
     breathing_phase: f32,
-    tail_phase: f32,
-    blink_timer_s: f32,
-    blink_duration_s: f32,
-    blink_elapsed_s: f32,
+    breath_period_mul: f32,
+    sigh_timer_s: f32,
+    sigh_active: bool,
+    tail_sway_phase: f32,
+    tail_flick_timer_s: f32,
+    tail_flick_elapsed_s: f32,
+    tail_flick_dir: f32,
     blink_mode: BlinkMode,
+    blink_elapsed_s: f32,
+    blink_duration_s: f32,
+    next_blink_in_s: f32,
+    fixation_hold_s: f32,
+    fixation_yaw: f32,
+    fixation_pitch: f32,
+    fixation_roll: f32,
+    head_delay_s: f32,
+    queued_head_yaw: f32,
+    queued_head_pitch: f32,
+    queued_head_roll: f32,
+    ambient_sound_timer_s: f32,
+    orient_pulse: f32,
+    orient_az: f32,
+    ear_flick_timer_l: f32,
+    ear_flick_timer_r: f32,
+    ear_flick_elapsed_l: f32,
+    ear_flick_elapsed_r: f32,
     rem_twitch_timer_s: f32,
-    rem_twitch_burst_s: f32,
+    rem_twitch_elapsed_s: f32,
     rem_twitch_phase: f32,
-    rem_twitch: f32,
-    back_skin_ripple: f32,
-    ripple_phase: f32,
-    coat_gloss: f32,
-    ear_scan_timer_s: f32,
-    ear_scan_left: f32,
-    ear_scan_right: f32,
-    saccade_timer_s: f32,
-    saccade_x: f32,
-    saccade_y: f32,
+    rem_bpm_jitter: f32,
+    skin_ripple_elapsed_s: f32,
+    skin_ripple_cooldown_s: f32,
+    spontaneous_ripple_timer_s: f32,
+    prev_overstim_stage: u8,
+    vocal_jaw_timer_s: f32,
+    vocal_jaw_peak: f32,
+    groom_side_right: bool,
+    fur_strokes: Vec<FurStroke>,
+    fur_stroke_cooldown_s: f32,
     prev_pointer_x: f32,
     prev_pointer_y: f32,
+    pointer_idle_s: f32,
     prev_petting: bool,
-    prev_overstim_stage: u8,
-    fur_stroke_cooldown_s: f32,
-    fur_strokes: Vec<FurStroke>,
 }
 
 impl Default for BiomechState {
@@ -144,608 +202,1142 @@ impl Default for BiomechState {
 }
 
 impl BiomechState {
-    /// Initializes calm neutral springs, oscillators, and an empty fur-stroke buffer.
+    /// Initializes calm awake biomechanics and the 8-channel `MicroLifeScheduler`.
     #[must_use]
     pub fn new() -> Self {
         Self {
             pupil_dilation: DampedSpring::new(0.45),
-            eyelid_open: DampedSpring::new(0.88),
+            eyelid_up_l: DampedSpring::new(0.88),
+            eyelid_up_r: DampedSpring::new(0.88),
+            eyelid_lo_l: DampedSpring::new(0.0),
+            eyelid_lo_r: DampedSpring::new(0.0),
             gaze_x: DampedSpring::new(0.50),
-            gaze_y: DampedSpring::new(0.55),
-            ear_left: DampedSpring::new(0.0),
-            ear_right: DampedSpring::new(0.0),
+            gaze_y: DampedSpring::new(0.60),
+            eye_yaw: DampedSpring::new(0.0),
+            eye_pitch: DampedSpring::new(0.0),
+            head_yaw: DampedSpring::new(0.0),
+            head_pitch: DampedSpring::new(0.0),
+            head_roll: DampedSpring::new(0.0),
+            ear_left_angle: DampedSpring::new(0.0),
+            ear_right_angle: DampedSpring::new(0.0),
+            ear_l_yaw: DampedSpring::new(0.18),
+            ear_l_pitch: DampedSpring::new(0.05),
+            ear_r_yaw: DampedSpring::new(0.18),
+            ear_r_pitch: DampedSpring::new(0.05),
             ear_flatten: DampedSpring::new(0.0),
-            whisker_spread: DampedSpring::new(0.05),
-            tail_elevation: DampedSpring::new(0.55),
-            tail_curl: DampedSpring::new(0.40),
+            whisker_spread: DampedSpring::new(0.12),
+            tail_elevation: DampedSpring::new(0.52),
+            tail_curl: DampedSpring::new(0.35),
+            tail_hook: DampedSpring::new(0.30),
+            tail_tuck: DampedSpring::new(0.0),
             tail_puff: DampedSpring::new(0.02),
-            tail_sway_amp: DampedSpring::new(0.14),
-            body_tension: DampedSpring::new(0.35),
+            tail_sway: DampedSpring::new(0.0),
             breathing_bpm: DampedSpring::new(28.0),
+            coat_gloss: DampedSpring::new(0.72),
+            body_tension: DampedSpring::new(0.28),
             purr_intensity: DampedSpring::new(0.0),
             solicitation_weight: DampedSpring::new(0.0),
+            jaw_open: DampedSpring::new(0.0),
             breathing_phase: 0.0,
-            tail_phase: 0.0,
-            blink_timer_s: 5.5,
-            blink_duration_s: 0.0,
-            blink_elapsed_s: 0.0,
+            breath_period_mul: 1.0,
+            sigh_timer_s: 52.0,
+            sigh_active: false,
+            tail_sway_phase: 0.0,
+            tail_flick_timer_s: 4.2,
+            tail_flick_elapsed_s: -1.0,
+            tail_flick_dir: 1.0,
             blink_mode: BlinkMode::Normal,
-            rem_twitch_timer_s: 2.2,
-            rem_twitch_burst_s: 0.0,
+            blink_elapsed_s: -1.0,
+            blink_duration_s: NATURAL_BLINK_DURATION_SECS,
+            next_blink_in_s: 4.5,
+            fixation_hold_s: 2.4,
+            fixation_yaw: 0.0,
+            fixation_pitch: 0.0,
+            fixation_roll: 0.0,
+            head_delay_s: 0.0,
+            queued_head_yaw: 0.0,
+            queued_head_pitch: 0.0,
+            queued_head_roll: 0.0,
+            ambient_sound_timer_s: 16.0,
+            orient_pulse: 0.0,
+            orient_az: 0.0,
+            ear_flick_timer_l: 7.5,
+            ear_flick_timer_r: 10.5,
+            ear_flick_elapsed_l: -1.0,
+            ear_flick_elapsed_r: -1.0,
+            rem_twitch_timer_s: 2.5,
+            rem_twitch_elapsed_s: -1.0,
             rem_twitch_phase: 0.0,
-            rem_twitch: 0.0,
-            back_skin_ripple: 0.0,
-            ripple_phase: 0.0,
-            coat_gloss: BASELINE_COAT_GLOSS,
-            ear_scan_timer_s: 2.0,
-            ear_scan_left: 0.0,
-            ear_scan_right: 0.0,
-            saccade_timer_s: 1.4,
-            saccade_x: 0.0,
-            saccade_y: 0.0,
+            rem_bpm_jitter: 0.0,
+            skin_ripple_elapsed_s: -1.0,
+            skin_ripple_cooldown_s: 0.0,
+            spontaneous_ripple_timer_s: 48.0,
+            prev_overstim_stage: 0,
+            vocal_jaw_timer_s: 0.0,
+            vocal_jaw_peak: 0.0,
+            groom_side_right: true,
+            fur_strokes: Vec::with_capacity(MAX_FUR_STROKES),
+            fur_stroke_cooldown_s: 0.0,
             prev_pointer_x: 0.0,
             prev_pointer_y: 0.0,
+            pointer_idle_s: 10.0,
             prev_petting: false,
-            prev_overstim_stage: 0,
-            fur_stroke_cooldown_s: 0.0,
-            fur_strokes: Vec::with_capacity(MAX_FUR_STROKES),
         }
     }
 
-    /// Advances all biomechanical springs, oscillators, and tactile buffers by `input.dt_secs`.
+    /// Steps all procedural springs, 8-channel `MicroLifeScheduler`, and tactile fur strokes.
+    #[must_use]
     pub fn step(&mut self, input: &BiomechInput, rng: &mut Rng64) -> BiomechOutput {
         let dt = sanitize_dt(input.dt_secs);
+        let pointer_delta = (input.sensory.pointer_x - self.prev_pointer_x).abs()
+            + (input.sensory.pointer_y - self.prev_pointer_y).abs();
+        let pointer_moved =
+            pointer_delta > 1.0e-4 || input.sensory.pointer_speed > 0.01 || input.sensory.petting;
+        if pointer_moved || input.sensory.pointer_valid {
+            if pointer_moved {
+                self.pointer_idle_s = 0.0;
+            } else {
+                self.pointer_idle_s += dt;
+            }
+        } else {
+            self.pointer_idle_s = (self.pointer_idle_s + dt).min(30.0);
+        }
 
-        self.step_breathing_and_rem(input, dt, rng);
-        self.step_pupil(input, dt);
-        self.step_blink_and_eyelid(input, dt, rng);
-        self.step_gaze(input, dt, rng);
-        self.step_ears(input, dt, rng);
-        self.step_whiskers(input, dt);
-        let tail_sway = self.step_tail(input, dt);
-        self.step_body_tension(input, dt);
-        self.step_purr_and_solicitation(input, dt);
-        self.step_fur_strokes_and_coat(input, dt);
+        let rem_twitch = self.step_rem_twitch(dt, input, rng);
+        let breath_expand = self.step_breathing(dt, input, rng);
+        self.step_acoustic_orient(dt, input, rng);
+        self.step_gaze_and_head(dt, input, rng);
+        self.step_pupil(dt, input);
+        self.step_eyelids(dt, input, rem_twitch, rng);
+        self.step_ears(dt, input, rem_twitch, rng);
+        self.step_whiskers(dt, input, rem_twitch);
+        let tail_tip_flick = self.step_tail(dt, input, rem_twitch, rng);
+        let back_skin_ripple = self.step_skin_ripple(dt, input, rng);
+        self.step_jaw(dt, input);
+        self.step_body_tension(dt, input);
+        self.step_purr(dt, input);
+        self.step_coat_and_fur_strokes(dt, input);
 
+        self.prev_overstim_stage = input.overstim_stage;
         self.prev_pointer_x = input.sensory.pointer_x;
         self.prev_pointer_y = input.sensory.pointer_y;
         self.prev_petting = input.sensory.petting;
-        self.prev_overstim_stage = input.overstim_stage;
 
-        let purr_intensity = self.purr_intensity.pos.clamp(0.0, 1.0);
-        let solicitation_weight = self.solicitation_weight.pos.clamp(0.0, 1.0);
+        let cat = self.build_cat_snapshot(
+            input,
+            rem_twitch,
+            breath_expand,
+            tail_tip_flick,
+            back_skin_ripple,
+        );
 
-        let cat = CatVisualSnapshot {
-            x: input.cat_x,
-            y: input.cat_y,
+        BiomechOutput {
+            cat,
+            purr_intensity: clamp_unit(self.purr_intensity.pos),
+            solicitation_weight: clamp_unit(self.solicitation_weight.pos),
+            breathing_phase: self.breathing_phase,
+        }
+    }
+
+    fn build_cat_snapshot(
+        &self,
+        input: &BiomechInput,
+        rem_twitch: f32,
+        breath_expand: f32,
+        tail_tip_flick: f32,
+        back_skin_ripple: f32,
+    ) -> CatVisualSnapshot {
+        let eyelid_up_l = clamp_unit(self.eyelid_up_l.pos);
+        let eyelid_up_r = clamp_unit(self.eyelid_up_r.pos);
+        let eyelid_open = clamp_unit(f32::midpoint(eyelid_up_l, eyelid_up_r));
+
+        CatVisualSnapshot {
+            x: clamp_unit(input.cat_x),
+            y: clamp_unit(input.cat_y),
             facing_right: input.facing_right,
-            vx: input.vx,
-            vy: input.vy,
+            vx: if input.vx.is_finite() { input.vx } else { 0.0 },
+            vy: if input.vy.is_finite() { input.vy } else { 0.0 },
             anchor: input.anchor,
             posture: input.posture,
             sleep_stage: input.sleep_stage,
             action: input.action,
             intention: input.intention,
-            pupil_dilation: self.pupil_dilation.pos.clamp(0.08, 0.98),
-            eyelid_open: self.eyelid_open.pos.clamp(0.0, 1.0),
+            pupil_dilation: self.pupil_dilation.pos.clamp(PUPIL_MIN, PUPIL_MAX),
+            eyelid_open,
             blink_mode: self.blink_mode,
-            gaze_x: self.gaze_x.pos.clamp(0.0, 1.0),
-            gaze_y: self.gaze_y.pos.clamp(0.0, 1.0),
-            ear_left_angle: self.ear_left.pos.clamp(-1.0, 1.0),
-            ear_right_angle: self.ear_right.pos.clamp(-1.0, 1.0),
-            ear_flatten: self.ear_flatten.pos.clamp(0.0, 1.0),
+            gaze_x: clamp_unit(self.gaze_x.pos),
+            gaze_y: clamp_unit(self.gaze_y.pos),
+            ear_left_angle: self.ear_left_angle.pos.clamp(-1.0, 1.0),
+            ear_right_angle: self.ear_right_angle.pos.clamp(-1.0, 1.0),
+            ear_flatten: clamp_unit(self.ear_flatten.pos),
             whisker_spread: self.whisker_spread.pos.clamp(-1.0, 1.0),
-            tail_elevation: self.tail_elevation.pos.clamp(0.0, 1.0),
-            tail_sway: tail_sway.clamp(-1.0, 1.0),
-            tail_curl: self.tail_curl.pos.clamp(0.0, 1.0),
-            tail_puff: self.tail_puff.pos.clamp(0.0, 1.0),
+            tail_elevation: clamp_unit(self.tail_elevation.pos),
+            tail_sway: self.tail_sway.pos.clamp(-1.0, 1.0),
+            tail_curl: clamp_unit(self.tail_curl.pos),
+            tail_puff: clamp_unit(self.tail_puff.pos),
             breathing_phase: self.breathing_phase,
-            breathing_bpm: self.breathing_bpm.pos.clamp(14.0, 48.0),
-            rem_twitch: self.rem_twitch.clamp(0.0, 1.0),
-            back_skin_ripple: self.back_skin_ripple.clamp(0.0, 1.0),
-            coat_gloss: self.coat_gloss.clamp(0.0, 1.0),
-            body_tension: self.body_tension.pos.clamp(0.0, 1.0),
-            overstim_stage: input.overstim_stage,
+            breathing_bpm: self.breathing_bpm.pos.clamp(16.0, 48.0),
+            rem_twitch,
+            back_skin_ripple,
+            coat_gloss: clamp_unit(self.coat_gloss.pos),
+            body_tension: clamp_unit(self.body_tension.pos),
+            overstim_stage: input.overstim_stage.min(6),
             fur_strokes: self.fur_strokes.clone(),
-        };
-
-        BiomechOutput {
-            cat,
-            purr_intensity,
-            solicitation_weight,
-            breathing_phase: self.breathing_phase,
-        }
-    }
-
-    fn step_breathing_and_rem(&mut self, input: &BiomechInput, dt: f32, rng: &mut Rng64) {
-        let arousal = clamp_unit(input.arousal);
-        if input.sleep_stage == SleepStage::DeepRem {
-            if self.rem_twitch_burst_s > 0.0 {
-                self.rem_twitch_burst_s = (self.rem_twitch_burst_s - dt).max(0.0);
-                self.rem_twitch_phase = (self.rem_twitch_phase + dt * 4.8).rem_euclid(1.0);
-                let base_pulse = (self.rem_twitch_phase * TAU).sin().max(0.0);
-                let harmonic = 0.65 + 0.35 * (self.rem_twitch_phase * 2.7 * TAU).sin().abs();
-                self.rem_twitch = (base_pulse * base_pulse * harmonic).clamp(0.0, 1.0);
+            eye_yaw: self.eye_yaw.pos.clamp(-0.42, 0.42),
+            eye_pitch: self.eye_pitch.pos.clamp(-0.35, 0.30),
+            head_yaw: self.head_yaw.pos.clamp(-1.35, 1.35),
+            head_pitch: self.head_pitch.pos.clamp(-0.55, 0.48),
+            head_roll: self.head_roll.pos.clamp(-0.32, 0.32),
+            ear_l_yaw: self.ear_l_yaw.pos.clamp(-0.25, 1.0),
+            ear_l_pitch: self.ear_l_pitch.pos.clamp(-1.0, 1.0),
+            ear_r_yaw: self.ear_r_yaw.pos.clamp(-0.25, 1.0),
+            ear_r_pitch: self.ear_r_pitch.pos.clamp(-1.0, 1.0),
+            eyelid_up_l,
+            eyelid_up_r,
+            eyelid_lo_l: clamp_unit(self.eyelid_lo_l.pos),
+            eyelid_lo_r: clamp_unit(self.eyelid_lo_r.pos),
+            tail_hook: clamp_unit(self.tail_hook.pos),
+            tail_tip_flick: tail_tip_flick.clamp(-1.0, 1.0),
+            tail_tuck: clamp_unit(self.tail_tuck.pos),
+            breath_expand: clamp_unit(breath_expand),
+            jaw_open: clamp_unit(self.jaw_open.pos),
+            skin_ripple: back_skin_ripple,
+            target_x: clamp_unit(input.target_x),
+            target_y: clamp_unit(input.target_y),
+            look_target_x: clamp_unit(input.look_target_x),
+            look_target_y: clamp_unit(input.look_target_y),
+            telegraph_s: if input.telegraph_s.is_finite() {
+                input.telegraph_s.max(0.0)
             } else {
-                self.rem_twitch *= (-10.0 * dt).exp();
-                if self.rem_twitch < 0.005 {
-                    self.rem_twitch = 0.0;
-                }
-                self.rem_twitch_timer_s -= dt;
-                if self.rem_twitch_timer_s <= 0.0 {
-                    self.rem_twitch_burst_s = 0.75 + rng.next_f32() * 0.85;
-                    self.rem_twitch_timer_s = 3.0 + rng.next_f32() * 5.5;
-                    self.rem_twitch_phase = 0.12;
-                    self.rem_twitch = 0.45;
-                }
-            }
-        } else {
-            self.rem_twitch_burst_s = 0.0;
-            self.rem_twitch *= (-12.0 * dt).exp();
-            if self.rem_twitch < 0.005 {
-                self.rem_twitch = 0.0;
-            }
+                0.0
+            },
+            move_speed: if input.move_speed.is_finite() {
+                input.move_speed.max(0.0)
+            } else {
+                0.0
+            },
+            action_phase: clamp_unit(input.action_phase),
+            sulk_timer_s: if input.sulk_timer_s.is_finite() {
+                input.sulk_timer_s.max(0.0)
+            } else {
+                0.0
+            },
+            welcome_home_active: input.welcome_home_active,
+        }
+    }
+
+    fn step_rem_twitch(&mut self, dt: f32, input: &BiomechInput, rng: &mut Rng64) -> f32 {
+        if input.sleep_stage != SleepStage::DeepRem {
+            self.rem_twitch_elapsed_s = -1.0;
+            self.rem_twitch_timer_s = self.rem_twitch_timer_s.min(2.5);
+            return 0.0;
         }
 
-        let target_bpm = match input.sleep_stage {
-            SleepStage::LightNrem => 18.5 + 2.5 * arousal,
-            SleepStage::DeepRem => {
-                let irregularity = 0.5 + 0.5 * (self.rem_twitch_phase * TAU).sin();
-                19.0 + 2.8 * irregularity
+        if self.rem_twitch_elapsed_s >= 0.0 {
+            self.rem_twitch_elapsed_s += dt;
+            self.rem_twitch_phase += dt * 11.0;
+            if self.rem_twitch_elapsed_s >= REM_TWITCH_DURATION_SECS {
+                self.rem_twitch_elapsed_s = -1.0;
+                self.rem_twitch_timer_s = 1.6 + rng.next_f32() * 3.4;
+                return 0.0;
             }
-            SleepStage::Drowsy => 22.0 + 3.5 * arousal,
-            SleepStage::Awake => {
-                if arousal <= 0.50 {
-                    26.0 + 12.0 * arousal
-                } else {
-                    32.0 + 16.0 * (arousal - 0.50)
+            let progress = self.rem_twitch_elapsed_s / REM_TWITCH_DURATION_SECS;
+            let envelope = (PI * progress).sin().max(0.0);
+            let burst = 0.65 + 0.35 * (self.rem_twitch_phase * TAU * 0.45).sin().abs();
+            return (envelope * burst).clamp(0.0, 1.0);
+        }
+
+        self.rem_twitch_timer_s -= dt;
+        if self.rem_twitch_timer_s <= 0.0 {
+            self.rem_twitch_elapsed_s = 0.0;
+            self.rem_twitch_phase = rng.next_f32() * TAU;
+            return 0.35;
+        }
+        0.0
+    }
+
+    fn step_breathing(&mut self, dt: f32, input: &BiomechInput, rng: &mut Rng64) -> f32 {
+        let arousal = clamp_unit(input.arousal);
+        let speed = input.vx.hypot(input.vy);
+        let alert_override = is_alert_override(input);
+
+        if input.sleep_stage == SleepStage::DeepRem {
+            self.rem_bpm_jitter = (self.rem_bpm_jitter * (-dt * 1.4).exp()
+                + (rng.next_f32() - 0.5) * 1.6 * dt)
+                .clamp(-1.0, 1.0);
+        } else {
+            self.rem_bpm_jitter *= (-dt * 2.0).exp();
+        }
+
+        let target_bpm = if alert_override {
+            (32.0 + 10.0 * arousal + (speed * 18.0).min(8.0)).clamp(28.0, 46.0)
+        } else {
+            match input.sleep_stage {
+                SleepStage::LightNrem => 18.5 + 2.5 * arousal,
+                SleepStage::DeepRem => {
+                    (19.5 + 2.2 * arousal + 1.1 * self.rem_bpm_jitter).clamp(18.0, 22.4)
+                }
+                SleepStage::Drowsy => 23.0 + 3.0 * arousal,
+                SleepStage::Awake => {
+                    let play_lift = if matches!(
+                        input.intention,
+                        IntentionKind::PlayStalk | IntentionKind::Zoomies
+                    ) {
+                        8.0
+                    } else {
+                        0.0
+                    };
+                    (26.5 + 5.5 * arousal + play_lift + (speed * 16.0).min(7.0)).clamp(25.0, 45.0)
                 }
             }
         };
 
-        self.breathing_bpm.step(target_bpm, 2.8, dt);
-        let cycles_per_sec = self.breathing_bpm.pos.clamp(14.0, 48.0) / 60.0;
-        self.breathing_phase = (self.breathing_phase + dt * cycles_per_sec).rem_euclid(1.0);
+        self.breathing_bpm.step(target_bpm, 2.6, dt);
+
+        self.sigh_timer_s -= dt;
+        let cycle_rate = (self.breathing_bpm.pos / 60.0) / self.breath_period_mul.clamp(0.84, 1.24);
+        let prev_phase = self.breathing_phase;
+        self.breathing_phase = (self.breathing_phase + dt * cycle_rate).rem_euclid(1.0);
+        if self.breathing_phase < prev_phase {
+            if self.sigh_timer_s <= 0.0 && !alert_override {
+                self.sigh_active = true;
+                self.breath_period_mul = 1.22;
+                self.sigh_timer_s = 45.0 + rng.next_f32() * 45.0;
+            } else {
+                self.sigh_active = false;
+                let jitter = (rng.next_f32() - rng.next_f32()) * 0.14;
+                self.breath_period_mul = (1.0 + jitter).clamp(0.88, 1.16);
+            }
+        }
+
+        let u = self.breathing_phase;
+        let shape = if u < 0.34 {
+            0.5 - 0.5 * (PI * (u / 0.34)).cos()
+        } else if u < 0.78 {
+            (-3.4 * ((u - 0.34) / 0.44)).exp()
+        } else {
+            0.02 * (1.0 - (u - 0.78) / 0.22)
+        };
+        let depth_scale = if self.sigh_active { 1.32 } else { 1.0 };
+        (shape * depth_scale).clamp(0.0, 1.0)
     }
 
-    fn step_pupil(&mut self, input: &BiomechInput, dt: f32) {
+    fn step_acoustic_orient(&mut self, dt: f32, input: &BiomechInput, rng: &mut Rng64) {
+        self.orient_pulse = (self.orient_pulse * (-dt / 1.9).exp()).clamp(0.0, 1.0);
+        if is_asleep(input.sleep_stage) {
+            return;
+        }
+        if input.action == ActionClip::CuriosityFreeze && self.orient_pulse < 0.25 {
+            self.orient_pulse = 0.42;
+            self.orient_az = ((input.look_target_x - input.cat_x) * 2.2).clamp(-1.0, 1.0);
+            return;
+        }
+        self.ambient_sound_timer_s -= dt;
+        if self.ambient_sound_timer_s <= 0.0 && input.overstim_stage == 0 {
+            self.ambient_sound_timer_s = 14.0 + rng.next_f32() * 20.0;
+            self.orient_az = (rng.next_f32() * 2.0 - 1.0).clamp(-1.0, 1.0);
+            self.orient_pulse = 0.32;
+        }
+    }
+
+    fn step_pupil(&mut self, dt: f32, input: &BiomechInput) {
         let lux = clamp_unit(input.ambient_lux);
         let arousal = clamp_unit(input.arousal);
-        let optical_base = 0.93 - 0.83 * lux.powf(1.25);
+        let is_play = matches!(
+            input.intention,
+            IntentionKind::PlayStalk | IntentionKind::Zoomies
+        ) || input.posture == PostureState::CrouchStalk
+            || input.action == ActionClip::BatToy;
 
-        let target = if is_asleep(input.sleep_stage) {
-            (optical_base * 0.85).clamp(0.10, 0.72)
+        let light_target = (0.91 - 0.78 * lux.powf(1.22)).clamp(0.172, 0.90);
+        let arousal_boost = (arousal - 0.25).max(0.0) * 0.72;
+        let orient_boost = self.orient_pulse * 0.22;
+        let overstim_boost = f32::from(input.overstim_stage) * 0.09;
+
+        let raw_target = if is_play {
+            (0.86 + 0.06 * arousal).clamp(0.86, PUPIL_MAX)
         } else {
-            let sympathetic = ((arousal - 0.25).max(0.0) / 0.60).clamp(0.0, 1.0);
-            let mut boost = 0.0_f32;
-            if matches!(
-                input.intention,
-                IntentionKind::PlayStalk | IntentionKind::Zoomies | IntentionKind::Retreat
-            ) || input.posture == PostureState::CrouchStalk
-                || input.action == ActionClip::BatToy
-            {
-                boost += 0.50;
-            }
-            if input.sensory.toy_active {
-                boost += 0.25;
-            }
-            if input.overstim_stage >= 2 {
-                let stage_above = input.overstim_stage.saturating_sub(1).min(4);
-                boost += 0.12 * f32::from(stage_above);
-            }
-            let override_weight = (sympathetic * 0.92 + boost).clamp(0.0, 1.0);
-            (optical_base + (0.94 - optical_base) * override_weight).clamp(0.10, 0.95)
+            (light_target + arousal_boost + orient_boost + overstim_boost).clamp(0.172, PUPIL_MAX)
+        };
+        let target = if is_asleep(input.sleep_stage) && !is_alert_override(input) {
+            (raw_target * 0.72).clamp(PUPIL_MIN, 0.55)
+        } else {
+            raw_target
         };
 
-        let omega = if target > self.pupil_dilation.pos {
-            9.5
+        let omega = if self.orient_pulse > 0.15 && target > self.pupil_dilation.pos {
+            12.0
+        } else if target < self.pupil_dilation.pos {
+            9.0
         } else {
-            7.0
+            3.2
         };
         self.pupil_dilation.step(target, omega, dt);
     }
 
-    fn step_blink_and_eyelid(&mut self, input: &BiomechInput, dt: f32, rng: &mut Rng64) {
-        if is_asleep(input.sleep_stage) {
-            self.blink_duration_s = 0.0;
-            self.blink_elapsed_s = 0.0;
-            let sleep_target = if input.sleep_stage == SleepStage::DeepRem && self.rem_twitch > 0.15
-            {
-                self.blink_mode = BlinkMode::RemFlutter;
-                0.04 + 0.12 * self.rem_twitch
-            } else {
-                self.blink_mode = BlinkMode::Normal;
-                0.04
-            };
-            self.eyelid_open.step(sleep_target, 10.0, dt);
-            return;
-        }
-
+    fn step_eyelids(&mut self, dt: f32, input: &BiomechInput, rem_twitch: f32, rng: &mut Rng64) {
+        let alert_override = is_alert_override(input);
         let is_stalking = input.posture == PostureState::CrouchStalk
             || input.intention == IntentionKind::PlayStalk;
-        let resting_open = resting_eyelid_aperture(input, is_stalking);
 
-        if input.slow_blink_trigger && self.blink_mode != BlinkMode::SlowBlink {
-            self.blink_mode = BlinkMode::SlowBlink;
-            self.blink_duration_s = SLOW_BLINK_DURATION_SECS;
-            self.blink_elapsed_s = 0.0;
-            self.blink_timer_s = 5.0 + rng.next_f32() * 4.0;
-        } else if self.blink_duration_s <= 0.0 {
-            let rate = if is_stalking { 0.20 } else { 1.0 };
-            self.blink_timer_s -= dt * rate;
-            if self.blink_timer_s <= 0.0 {
-                let bonded_relaxed = input.trust >= 0.45
-                    && input.valence >= 0.25
-                    && input.arousal <= 0.45
-                    && input.overstim_stage == 0
-                    && !is_stalking;
-                if bonded_relaxed && rng.next_f32() < 0.38 {
-                    self.blink_mode = BlinkMode::SlowBlink;
-                    self.blink_duration_s = SLOW_BLINK_DURATION_SECS;
-                } else {
-                    self.blink_mode = BlinkMode::Normal;
-                    self.blink_duration_s = 0.20 + rng.next_f32() * 0.06;
-                }
-                self.blink_elapsed_s = 0.0;
-                self.blink_timer_s = 4.0 + rng.next_f32() * 5.0;
-            }
+        if is_asleep(input.sleep_stage) && !alert_override {
+            self.step_sleeping_eyelids(dt, input.sleep_stage, rem_twitch);
+            return;
         }
 
-        let (target_open, omega) = if self.blink_duration_s > 0.0 {
-            self.blink_elapsed_s += dt;
-            if self.blink_elapsed_s >= self.blink_duration_s {
-                self.blink_duration_s = 0.0;
-                self.blink_elapsed_s = 0.0;
-                self.blink_mode = BlinkMode::Normal;
-                (resting_open, 12.0)
-            } else {
-                let progress = (self.blink_elapsed_s / self.blink_duration_s).clamp(0.0, 1.0);
-                match self.blink_mode {
-                    BlinkMode::SlowBlink => {
-                        let closure = slow_blink_closure(progress);
-                        let target = resting_open * (1.0 - closure) + 0.05 * closure;
-                        (target, 10.5)
-                    }
-                    BlinkMode::Normal | BlinkMode::RemFlutter => {
-                        let closure = (PI * progress).sin().clamp(0.0, 1.0);
-                        let target = resting_open * (1.0 - closure) + 0.02 * closure;
-                        (target, 28.0)
-                    }
+        if input.slow_blink_trigger && input.overstim_stage < 2 && !is_stalking {
+            self.blink_mode = BlinkMode::SlowBlink;
+            self.blink_elapsed_s = 0.0;
+            self.blink_duration_s = SLOW_BLINK_DURATION_SECS;
+        }
+
+        let lid_pitch_mult = (1.0 + self.eye_pitch.pos * 0.85).clamp(0.65, 1.08);
+        let resting_open =
+            (resting_eyelid_aperture(input, is_stalking) * lid_pitch_mult).clamp(0.18, 0.98);
+        let mut lower_target: f32 = if input.sensory.petting
+            && is_loved_zone(input.sensory.pet_zone)
+            && input.overstim_stage == 0
+        {
+            0.28
+        } else {
+            0.04
+        };
+
+        self.advance_blink_timer(dt, input, is_stalking, alert_override, rng);
+
+        let (target_l, target_r, omega) = if self.blink_elapsed_s >= 0.0 {
+            let p_l = (self.blink_elapsed_s / self.blink_duration_s).clamp(0.0, 1.0);
+            let p_r =
+                ((self.blink_elapsed_s - 0.015).max(0.0) / self.blink_duration_s).clamp(0.0, 1.0);
+            match self.blink_mode {
+                BlinkMode::SlowBlink => {
+                    let c_l = slow_blink_closure(p_l);
+                    let c_r = slow_blink_closure(p_r);
+                    lower_target = lower_target.max(0.32 * c_l);
+                    (
+                        (resting_open * (1.0 - 0.96 * c_l)).max(0.02),
+                        (resting_open * (1.0 - 0.96 * c_r)).max(0.02),
+                        16.0,
+                    )
+                }
+                BlinkMode::Normal | BlinkMode::RemFlutter => {
+                    let c_l = (PI * p_l).sin().max(0.0);
+                    let c_r = (PI * p_r).sin().max(0.0);
+                    lower_target = lower_target.max(0.14 * c_l);
+                    (
+                        (resting_open * (1.0 - 0.95 * c_l)).max(0.02),
+                        (resting_open * (1.0 - 0.95 * c_r)).max(0.02),
+                        42.0,
+                    )
                 }
             }
+        } else {
+            (resting_open, resting_open, 12.0)
+        };
+
+        self.eyelid_up_l.step(target_l, omega, dt);
+        self.eyelid_up_r.step(target_r, omega * 0.96, dt);
+        self.eyelid_lo_l.step(lower_target, 14.0, dt);
+        self.eyelid_lo_r.step(lower_target, 13.5, dt);
+    }
+
+    fn step_sleeping_eyelids(&mut self, dt: f32, sleep_stage: SleepStage, rem_twitch: f32) {
+        self.blink_elapsed_s = -1.0;
+        if sleep_stage == SleepStage::DeepRem && rem_twitch > 0.20 {
+            self.blink_mode = BlinkMode::RemFlutter;
+            let flutter = 0.04 + 0.10 * rem_twitch;
+            self.eyelid_up_l.step(flutter, 22.0, dt);
+            self.eyelid_up_r.step((flutter * 0.94).max(0.02), 20.0, dt);
+            self.eyelid_lo_l.step(0.18, 12.0, dt);
+            self.eyelid_lo_r.step(0.18, 12.0, dt);
         } else {
             self.blink_mode = BlinkMode::Normal;
-            (resting_open, 9.0)
-        };
-
-        self.eyelid_open.step(target_open, omega, dt);
+            self.eyelid_up_l.step(0.04, 14.0, dt);
+            self.eyelid_up_r.step(0.04, 14.0, dt);
+            self.eyelid_lo_l.step(0.20, 10.0, dt);
+            self.eyelid_lo_r.step(0.20, 10.0, dt);
+        }
     }
 
-    fn step_gaze(&mut self, input: &BiomechInput, dt: f32, rng: &mut Rng64) {
-        let head_x = (input.cat_x + if input.facing_right { 0.04 } else { -0.04 }).clamp(0.0, 1.0);
-        let head_y = (input.cat_y - 0.05).clamp(0.0, 1.0);
+    fn advance_blink_timer(
+        &mut self,
+        dt: f32,
+        input: &BiomechInput,
+        is_stalking: bool,
+        alert_override: bool,
+        rng: &mut Rng64,
+    ) {
+        if self.blink_elapsed_s >= 0.0 {
+            self.blink_elapsed_s += dt;
+            if self.blink_elapsed_s >= self.blink_duration_s {
+                self.blink_elapsed_s = -1.0;
+                self.blink_mode = BlinkMode::Normal;
+                self.next_blink_in_s = 4.0 + rng.next_f32() * 4.5;
+            }
+            return;
+        }
+        self.blink_mode = BlinkMode::Normal;
+        let rate = if is_stalking || alert_override {
+            0.25
+        } else {
+            1.0
+        };
+        self.next_blink_in_s -= dt * rate;
+        if self.next_blink_in_s <= 0.0 {
+            let want_slow = input.valence >= 0.55
+                && input.trust >= 0.60
+                && input.overstim_stage == 0
+                && !is_stalking
+                && rng.next_f32() < 0.20;
+            if want_slow {
+                self.blink_mode = BlinkMode::SlowBlink;
+                self.blink_duration_s = SLOW_BLINK_DURATION_SECS;
+            } else {
+                self.blink_mode = BlinkMode::Normal;
+                self.blink_duration_s = NATURAL_BLINK_DURATION_SECS;
+            }
+            self.blink_elapsed_s = 0.0;
+        }
+    }
 
-        if is_asleep(input.sleep_stage) {
-            self.gaze_x.step(head_x, 4.0, dt);
-            self.gaze_y.step((head_y + 0.06).clamp(0.0, 1.0), 4.0, dt);
+    fn step_gaze_and_head(&mut self, dt: f32, input: &BiomechInput, rng: &mut Rng64) {
+        let head_x = clamp_unit(input.cat_x);
+        let head_y = (clamp_unit(input.cat_y) - 0.06).clamp(0.0, 1.0);
+        if is_asleep(input.sleep_stage) && !is_alert_override(input) {
+            let dir = if input.facing_right { 1.0 } else { -1.0 };
+            self.gaze_x
+                .step((head_x + dir * 0.12).clamp(0.0, 1.0), 4.0, dt);
+            self.gaze_y.step((head_y + 0.04).clamp(0.0, 1.0), 4.0, dt);
+            self.eye_yaw.step(0.0, 6.0, dt);
+            self.eye_pitch.step(-0.08, 6.0, dt);
+            self.head_yaw.step(0.0, 4.0, dt);
+            self.head_pitch.step(-0.18, 4.0, dt);
+            self.head_roll.step(0.0, 4.0, dt);
             return;
         }
 
-        self.saccade_timer_s -= dt;
-        if self.saccade_timer_s <= 0.0 {
-            self.saccade_timer_s = 0.8 + rng.next_f32() * 1.7;
-            self.saccade_x = (rng.next_f32() - 0.5) * 0.06;
-            self.saccade_y = (rng.next_f32() - 0.5) * 0.04;
+        let goal = self.resolve_gaze_head_goal(dt, input, head_x, head_y, rng);
+        let gaze_omega = if input.sensory.toy_active { 26.0 } else { 15.0 };
+        self.gaze_x.step(goal.gaze_x, gaze_omega, dt);
+        self.gaze_y.step(goal.gaze_y, gaze_omega, dt);
+
+        let target_head_yaw = (goal.yaw * 0.72).clamp(-1.20, 1.20);
+        let target_head_pitch = (goal.pitch * 0.72).clamp(-0.48, 0.42);
+        let target_head_roll = goal.roll.clamp(-0.28, 0.28);
+
+        if (target_head_yaw - self.queued_head_yaw).abs() > 0.18 && self.head_delay_s <= 0.0 {
+            self.queued_head_yaw = target_head_yaw;
+            self.queued_head_pitch = target_head_pitch;
+            self.queued_head_roll = target_head_roll;
+            self.head_delay_s = 0.070;
         }
 
-        let ptr_horiz = input.sensory.pointer_x - head_x;
-        let ptr_vert = input.sensory.pointer_y - head_y;
-        let pointer_dist = ptr_horiz.hypot(ptr_vert);
-        let pointer_present = input.sensory.petting
-            || input.sensory.pointer_speed > 0.01
-            || input.sensory.pointer_x > 0.001
-            || input.sensory.pointer_y > 0.001;
+        let slow_blink_dip =
+            if self.blink_mode == BlinkMode::SlowBlink && self.blink_elapsed_s >= 0.0 {
+                let p = (self.blink_elapsed_s / self.blink_duration_s).clamp(0.0, 1.0);
+                -0.07 * slow_blink_closure(p)
+            } else {
+                0.0
+            };
 
-        let (target_x, target_y, omega) = if input.overstim_stage >= 4 && pointer_present {
-            (
-                clamp_unit(input.sensory.pointer_x),
-                clamp_unit(input.sensory.pointer_y),
-                24.0,
-            )
-        } else if input.sensory.toy_active {
-            (
-                clamp_unit(input.sensory.toy_x),
-                clamp_unit(input.sensory.toy_y),
-                26.0,
-            )
-        } else if pointer_present && (input.sensory.petting || pointer_dist < 0.38) {
-            (
-                (clamp_unit(input.sensory.pointer_x) + self.saccade_x * 0.35).clamp(0.0, 1.0),
-                (clamp_unit(input.sensory.pointer_y) + self.saccade_y * 0.35).clamp(0.0, 1.0),
-                16.0,
-            )
+        if self.head_delay_s > 0.0 {
+            self.head_delay_s = (self.head_delay_s - dt).max(0.0);
         } else {
-            let (base_x, base_y) = ambient_gaze_target(input, head_x, head_y);
-            (
-                (base_x + self.saccade_x).clamp(0.0, 1.0),
-                (base_y + self.saccade_y).clamp(0.0, 1.0),
-                9.5,
-            )
-        };
+            self.head_yaw.step(target_head_yaw, goal.head_omega, dt);
+            self.head_pitch
+                .step(target_head_pitch + slow_blink_dip, goal.head_omega, dt);
+            self.head_roll.step(target_head_roll, 9.0, dt);
+        }
 
-        self.gaze_x.step(target_x, omega, dt);
-        self.gaze_y.step(target_y, omega, dt);
+        let residual_eye_yaw = (goal.yaw - self.head_yaw.pos).clamp(-0.38, 0.38);
+        let residual_eye_pitch = (goal.pitch - self.head_pitch.pos).clamp(-0.30, 0.26);
+        self.eye_yaw.step(residual_eye_yaw, goal.eye_omega, dt);
+        self.eye_pitch.step(residual_eye_pitch, goal.eye_omega, dt);
     }
 
-    fn step_ears(&mut self, input: &BiomechInput, dt: f32, rng: &mut Rng64) {
-        let valence = input.valence.clamp(-1.0, 1.0);
-        let flatten_target = match input.overstim_stage {
-            0 => {
-                if input.intention == IntentionKind::Retreat {
-                    0.68
-                } else if valence < -0.25 {
-                    ((-valence - 0.25) * 0.65).clamp(0.0, 0.60)
-                } else if input.posture == PostureState::CrouchStalk {
-                    0.14
-                } else if input.action == ActionClip::GroomFace {
-                    0.12
+    fn resolve_gaze_head_goal(
+        &mut self,
+        dt: f32,
+        input: &BiomechInput,
+        head_x: f32,
+        head_y: f32,
+        rng: &mut Rng64,
+    ) -> GazeHeadGoal {
+        let ptr_x = clamp_unit(input.sensory.pointer_x);
+        let ptr_y = clamp_unit(input.sensory.pointer_y);
+        let ptr_dist = (ptr_x - head_x).hypot(ptr_y - head_y);
+        let ptr_active = input.sensory.petting
+            || ((input.sensory.pointer_valid
+                || input.sensory.pointer_speed > 0.01
+                || ptr_x > 0.001
+                || ptr_y > 0.001)
+                && self.pointer_idle_s < 3.5
+                && ptr_dist < 0.48);
+        let sulking_avert = input.sulk_timer_s > 0.0 && input.overstim_stage < 4;
+
+        if input.telegraph_s > 0.0 || input.action == ActionClip::OrientLook {
+            let lx = clamp_unit(input.look_target_x);
+            let ly = clamp_unit(input.look_target_y);
+            let (yaw, pitch) = room_delta_to_angles(lx - head_x, ly - head_y, input.facing_right);
+            return GazeHeadGoal::new(lx, ly, yaw, pitch, 0.0, 48.0, 18.0);
+        }
+        if input.sensory.toy_active {
+            let tx = clamp_unit(input.sensory.toy_x);
+            let ty = clamp_unit(input.sensory.toy_y);
+            let (yaw, pitch) = room_delta_to_angles(tx - head_x, ty - head_y, input.facing_right);
+            return GazeHeadGoal::new(tx, ty, yaw, pitch, 0.08 * yaw.signum(), 52.0, 20.0);
+        }
+        if let Some([px, py, pz]) = input.sensory.pointer_3d {
+            let yaw = px.atan2(pz.abs().max(0.25)).clamp(-1.15, 1.15);
+            let pitch = ((py - 0.24) / px.hypot(pz).max(0.25))
+                .atan()
+                .clamp(-0.45, 0.40);
+            let roll = if self.orient_pulse > 0.15 {
+                0.16 * yaw.signum()
+            } else {
+                0.0
+            };
+            return GazeHeadGoal::new(
+                (0.5 + px * 0.35).clamp(0.0, 1.0),
+                (0.65 - (py - 0.25) * 0.45).clamp(0.0, 1.0),
+                yaw,
+                pitch,
+                roll,
+                44.0,
+                15.0,
+            );
+        }
+        if ptr_active && !sulking_avert {
+            let (yaw, pitch) =
+                room_delta_to_angles(ptr_x - head_x, ptr_y - head_y, input.facing_right);
+            let roll = if input.sensory.petting && input.sensory.pet_zone == PetZone::Cheek {
+                0.18 * if ptr_x >= head_x { 1.0 } else { -1.0 }
+            } else {
+                0.0
+            };
+            let pitch_adj = if input.sensory.petting && input.sensory.pet_zone == PetZone::Chin {
+                (pitch + 0.24).clamp(-0.45, 0.45)
+            } else {
+                pitch
+            };
+            return GazeHeadGoal::new(ptr_x, ptr_y, yaw, pitch_adj, roll, 38.0, 15.0);
+        }
+        if input.action == ActionClip::CuriosityFreeze {
+            let lx = clamp_unit(input.look_target_x);
+            let ly = clamp_unit(input.look_target_y);
+            let (yaw, pitch) = room_delta_to_angles(lx - head_x, ly - head_y, input.facing_right);
+            let roll = 0.20 * if yaw >= 0.0 { 1.0 } else { -1.0 };
+            return GazeHeadGoal::new(lx, ly, yaw, pitch, roll, 48.0, 19.0);
+        }
+        self.step_punctuated_fixation(dt, input, head_x, head_y, sulking_avert, rng)
+    }
+
+    fn step_punctuated_fixation(
+        &mut self,
+        dt: f32,
+        input: &BiomechInput,
+        head_x: f32,
+        head_y: f32,
+        sulking_avert: bool,
+        rng: &mut Rng64,
+    ) -> GazeHeadGoal {
+        self.fixation_hold_s -= dt;
+        let (amb_x, amb_y) = ambient_gaze_target(input, head_x, head_y);
+        if self.fixation_hold_s <= 0.0 {
+            self.fixation_hold_s = 1.4 + 4.1 * rng.next_f32().powf(1.4);
+            let dir = if input.facing_right { 1.0 } else { -1.0 };
+            let (base_yaw, base_pitch) =
+                room_delta_to_angles(amb_x - head_x, amb_y - head_y, input.facing_right);
+            let jitter_yaw = if sulking_avert {
+                -dir * (0.45 + 0.35 * rng.next_f32())
+            } else {
+                (rng.next_f32() * 2.0 - 1.0) * 0.46
+            };
+            let jitter_pitch = (rng.next_f32() * 2.0 - 1.0) * 0.22;
+            let new_yaw = (base_yaw + jitter_yaw).clamp(-0.95, 0.95);
+            let new_pitch = (base_pitch + jitter_pitch).clamp(-0.38, 0.30);
+            let new_roll = if (new_yaw - self.fixation_yaw).abs() > 0.32 && rng.next_f32() < 0.35 {
+                0.15 * new_yaw.signum()
+            } else {
+                0.0
+            };
+            self.fixation_yaw = new_yaw;
+            self.fixation_pitch = new_pitch;
+            self.fixation_roll = new_roll;
+            self.queued_head_yaw = new_yaw * 0.72;
+            self.queued_head_pitch = new_pitch * 0.70;
+            self.queued_head_roll = new_roll;
+            self.head_delay_s = 0.075;
+        }
+        GazeHeadGoal::new(
+            (amb_x + 0.14 * self.fixation_yaw).clamp(0.0, 1.0),
+            (amb_y - 0.12 * self.fixation_pitch).clamp(0.0, 1.0),
+            self.fixation_yaw,
+            self.fixation_pitch,
+            self.fixation_roll,
+            46.0,
+            17.5,
+        )
+    }
+
+    fn step_ears(&mut self, dt: f32, input: &BiomechInput, rem_twitch: f32, rng: &mut Rng64) {
+        let flatten_target = ear_flatten_target(input);
+        let flat_omega = if flatten_target > self.ear_flatten.pos {
+            24.0
+        } else {
+            5.0
+        };
+        self.ear_flatten.step(flatten_target, flat_omega, dt);
+
+        if input.action == ActionClip::GroomFace
+            && self.prev_overstim_stage == input.overstim_stage
+            && rng.next_f32() < dt * 0.25
+        {
+            self.groom_side_right = !self.groom_side_right;
+        }
+
+        let (mut left_target, mut right_target) = self.ear_radar_angles(input);
+        let (flick_l, flick_r) = self.step_unilateral_ear_flicks(dt, input, rng);
+
+        if input.sleep_stage == SleepStage::DeepRem && rem_twitch > 0.0 {
+            let flutter = 0.32 * rem_twitch * (self.rem_twitch_phase * 1.9).sin();
+            left_target += flutter;
+            right_target -= flutter * 0.85;
+        }
+
+        let base_pitch = ear_base_pitch(input, flatten_target);
+        let mut l_yaw_t =
+            (0.14 + flatten_target * 0.78 + left_target.abs() * 0.60 + flick_l * 0.35)
+                .clamp(0.0, 1.0);
+        let mut r_yaw_t =
+            (0.14 + flatten_target * 0.78 + right_target.abs() * 0.60 + flick_r * 0.35)
+                .clamp(0.0, 1.0);
+        let mut l_pitch_t = (base_pitch - flick_l * 0.55).clamp(-1.0, 1.0);
+        let mut r_pitch_t = (base_pitch - flick_r * 0.55).clamp(-1.0, 1.0);
+
+        if input.action == ActionClip::GroomFace {
+            if self.groom_side_right {
+                r_yaw_t = 0.75;
+                r_pitch_t = -0.78;
+            } else {
+                l_yaw_t = 0.75;
+                l_pitch_t = -0.78;
+            }
+        }
+
+        let l_omega = if l_yaw_t > self.ear_l_yaw.pos || l_pitch_t > self.ear_l_pitch.pos {
+            26.0
+        } else {
+            4.5
+        };
+        let r_omega = if r_yaw_t > self.ear_r_yaw.pos || r_pitch_t > self.ear_r_pitch.pos {
+            26.0
+        } else {
+            4.5
+        };
+        self.ear_l_yaw.step(l_yaw_t, l_omega, dt);
+        self.ear_l_pitch.step(l_pitch_t, l_omega, dt);
+        self.ear_r_yaw.step(r_yaw_t, r_omega, dt);
+        self.ear_r_pitch.step(r_pitch_t, r_omega, dt);
+        self.ear_left_angle
+            .step(left_target.clamp(-1.0, 1.0), l_omega, dt);
+        self.ear_right_angle
+            .step(right_target.clamp(-1.0, 1.0), r_omega, dt);
+    }
+
+    fn ear_radar_angles(&self, input: &BiomechInput) -> (f32, f32) {
+        let stim_x = if input.telegraph_s > 0.0 || input.action == ActionClip::OrientLook {
+            Some(clamp_unit(input.look_target_x))
+        } else if input.sensory.toy_active {
+            Some(clamp_unit(input.sensory.toy_x))
+        } else if input.sensory.pointer_speed > 0.04
+            || input.sensory.petting
+            || (input.sensory.pointer_valid && self.pointer_idle_s < 2.2)
+        {
+            Some(clamp_unit(input.sensory.pointer_x))
+        } else {
+            None
+        };
+
+        let radar_gain = if input.sleep_stage == SleepStage::DeepRem && !is_alert_override(input) {
+            0.0
+        } else if input.sleep_stage == SleepStage::LightNrem {
+            0.78
+        } else {
+            1.0
+        };
+
+        if let Some(sx) = stim_x {
+            let rel = ((sx - clamp_unit(input.cat_x)) * 2.4).clamp(-1.0, 1.0);
+            if rel >= 0.0 {
+                (rel * 0.25 * radar_gain, rel * 0.95 * radar_gain)
+            } else {
+                (rel * 0.95 * radar_gain, rel * 0.25 * radar_gain)
+            }
+        } else if self.orient_pulse > 0.12 {
+            let rel = self.orient_az;
+            if rel >= 0.0 {
+                (rel * 0.20, rel * 0.85)
+            } else {
+                (rel * 0.85, rel * 0.20)
+            }
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    fn step_unilateral_ear_flicks(
+        &mut self,
+        dt: f32,
+        input: &BiomechInput,
+        rng: &mut Rng64,
+    ) -> (f32, f32) {
+        if is_asleep(input.sleep_stage) {
+            return (0.0, 0.0);
+        }
+        let mut flick_l = 0.0_f32;
+        let mut flick_r = 0.0_f32;
+        self.ear_flick_timer_l -= dt;
+        self.ear_flick_timer_r -= dt;
+
+        if self.ear_flick_elapsed_l >= 0.0 {
+            self.ear_flick_elapsed_l += dt;
+            if self.ear_flick_elapsed_l >= EAR_FLICK_DURATION_SECS {
+                self.ear_flick_elapsed_l = -1.0;
+                self.ear_flick_timer_l = 6.0 + rng.next_f32() * 11.0;
+            } else {
+                flick_l = (PI * self.ear_flick_elapsed_l / EAR_FLICK_DURATION_SECS)
+                    .sin()
+                    .max(0.0);
+            }
+        } else if self.ear_flick_timer_l <= 0.0
+            || (input.sensory.petting && input.sensory.pet_zone == PetZone::Ears)
+        {
+            self.ear_flick_elapsed_l = 0.0;
+        }
+
+        if self.ear_flick_elapsed_r >= 0.0 {
+            self.ear_flick_elapsed_r += dt;
+            if self.ear_flick_elapsed_r >= EAR_FLICK_DURATION_SECS {
+                self.ear_flick_elapsed_r = -1.0;
+                self.ear_flick_timer_r = 6.0 + rng.next_f32() * 11.0;
+            } else {
+                flick_r = (PI * self.ear_flick_elapsed_r / EAR_FLICK_DURATION_SECS)
+                    .sin()
+                    .max(0.0);
+            }
+        } else if self.ear_flick_timer_r <= 0.0 {
+            self.ear_flick_elapsed_r = 0.0;
+        }
+        (flick_l, flick_r)
+    }
+
+    fn step_whiskers(&mut self, dt: f32, input: &BiomechInput, rem_twitch: f32) {
+        let mut target = if input.overstim_stage >= 4 || input.intention == IntentionKind::Retreat {
+            -0.82
+        } else if input.overstim_stage >= 2 {
+            -0.42
+        } else if matches!(
+            input.action,
+            ActionClip::Sniff | ActionClip::BatToy | ActionClip::CuriosityFreeze
+        ) || input.posture == PostureState::CrouchStalk
+            || input.intention == IntentionKind::PlayStalk
+        {
+            0.84
+        } else if is_asleep(input.sleep_stage) {
+            -0.18
+        } else if input.sensory.toy_active || input.telegraph_s > 0.0 {
+            0.62
+        } else {
+            0.12 + 0.18 * clamp_unit(input.arousal)
+        };
+
+        if input.sleep_stage == SleepStage::DeepRem && rem_twitch > 0.0 {
+            target += 0.28 * rem_twitch * (self.rem_twitch_phase * 2.3).cos();
+        }
+        self.whisker_spread.step(target.clamp(-1.0, 1.0), 16.0, dt);
+    }
+
+    fn step_tail(
+        &mut self,
+        dt: f32,
+        input: &BiomechInput,
+        rem_twitch: f32,
+        rng: &mut Rng64,
+    ) -> f32 {
+        let targets = compute_tail_targets(input);
+        self.tail_elevation.step(targets.elevation, 7.5, dt);
+        self.tail_curl.step(targets.curl, 7.5, dt);
+        self.tail_hook.step(targets.hook, 7.5, dt);
+        self.tail_tuck.step(targets.tuck, 9.0, dt);
+        self.tail_puff.step(targets.puff, 10.0, dt);
+
+        self.tail_sway_phase = (self.tail_sway_phase + dt * targets.sway_hz).rem_euclid(1.0);
+        let raw_wave = if input.overstim_stage >= 3 {
+            (TAU * self.tail_sway_phase).sin().mul_add(1.85, 0.0).tanh()
+        } else {
+            (TAU * self.tail_sway_phase).sin()
+        };
+        let mut sway_target = (raw_wave * targets.sway_amp).clamp(-1.0, 1.0);
+        if input.sleep_stage == SleepStage::DeepRem && rem_twitch > 0.0 {
+            sway_target = (sway_target + 0.18 * rem_twitch * (self.rem_twitch_phase * 1.6).sin())
+                .clamp(-1.0, 1.0);
+        }
+
+        let sway_omega = if input.overstim_stage >= 4 {
+            38.0
+        } else {
+            11.0
+        };
+        self.tail_sway.step(sway_target, sway_omega, dt);
+
+        let mut tip_flick = 0.0_f32;
+        if input.overstim_stage >= 2 {
+            tip_flick = sway_target;
+        } else if self.tail_flick_elapsed_s >= 0.0 {
+            self.tail_flick_elapsed_s += dt;
+            if self.tail_flick_elapsed_s >= TAIL_FLICK_DURATION_SECS {
+                self.tail_flick_elapsed_s = -1.0;
+                self.tail_flick_timer_s = if is_asleep(input.sleep_stage) {
+                    12.0 + rng.next_f32() * 18.0
                 } else {
-                    0.0
+                    3.5 + rng.next_f32() * 5.5
+                };
+            } else {
+                let u = self.tail_flick_elapsed_s / TAIL_FLICK_DURATION_SECS;
+                let wave = if u < 0.22 {
+                    (PI * 0.5 * (u / 0.22)).sin()
+                } else {
+                    (-3.6 * (u - 0.22)).exp() * (PI * 2.2 * (u - 0.22)).cos()
+                };
+                tip_flick = (self.tail_flick_dir * 0.72 * wave).clamp(-1.0, 1.0);
+            }
+        } else {
+            self.tail_flick_timer_s -= dt;
+            if self.tail_flick_timer_s <= 0.0 {
+                self.tail_flick_elapsed_s = 0.0;
+                self.tail_flick_dir = if rng.next_f32() < 0.5 { 1.0 } else { -1.0 };
+            }
+        }
+
+        if input.sleep_stage == SleepStage::DeepRem && rem_twitch > 0.2 {
+            tip_flick = (tip_flick + 0.45 * rem_twitch * (self.rem_twitch_phase * 2.1).sin())
+                .clamp(-1.0, 1.0);
+        }
+
+        tip_flick
+    }
+
+    fn step_skin_ripple(&mut self, dt: f32, input: &BiomechInput, rng: &mut Rng64) -> f32 {
+        self.skin_ripple_cooldown_s = (self.skin_ripple_cooldown_s - dt).max(0.0);
+
+        let against_fur_back = input.sensory.petting
+            && matches!(input.sensory.pet_zone, PetZone::Back | PetZone::TailBase)
+            && input.sensory.pet_dir_dot < -0.25;
+
+        let entered_stage3 = input.overstim_stage == 3 && self.prev_overstim_stage != 3;
+        let sustained_stage3 = input.overstim_stage == 3 && self.skin_ripple_cooldown_s <= 0.0;
+        let stage2_pulse = input.overstim_stage == 2 && self.skin_ripple_cooldown_s <= 0.0;
+
+        self.spontaneous_ripple_timer_s -= dt;
+        let spontaneous_hit = self.spontaneous_ripple_timer_s <= 0.0
+            && input.overstim_stage == 0
+            && !is_asleep(input.sleep_stage);
+        if spontaneous_hit {
+            self.spontaneous_ripple_timer_s = 36.0 + rng.next_f32() * 44.0;
+        }
+
+        if entered_stage3 || sustained_stage3 || against_fur_back {
+            self.skin_ripple_elapsed_s = 0.0;
+            self.skin_ripple_cooldown_s = 0.90;
+            return 0.95;
+        }
+        if stage2_pulse || spontaneous_hit {
+            self.skin_ripple_elapsed_s = 0.0;
+            self.skin_ripple_cooldown_s = 1.60;
+            return if stage2_pulse { 0.58 } else { 0.42 };
+        }
+
+        if self.skin_ripple_elapsed_s >= 0.0 {
+            self.skin_ripple_elapsed_s += dt;
+            if self.skin_ripple_elapsed_s >= SKIN_RIPPLE_DURATION_SECS {
+                self.skin_ripple_elapsed_s = -1.0;
+                return 0.0;
+            }
+            let progress = self.skin_ripple_elapsed_s / SKIN_RIPPLE_DURATION_SECS;
+            return ((PI * progress).sin().max(0.0) * (1.0 - 0.35 * progress)).clamp(0.0, 1.0);
+        }
+
+        0.0
+    }
+
+    fn step_jaw(&mut self, dt: f32, input: &BiomechInput) {
+        if input.vocal_event != VocalKind::None {
+            let (dur, peak) = match input.vocal_event {
+                VocalKind::None => (0.0, 0.0),
+                VocalKind::TrillGreet => (0.34, 0.08),
+                VocalKind::MeowSoft => (0.38, 0.46),
+                VocalKind::MeowDemand => (0.62, 0.78),
+                VocalKind::BirdChatter => (0.55, 0.50),
+                VocalKind::YawnSqueak => (1.45, 0.95),
+                VocalKind::HissSoft => (0.48, 0.86),
+            };
+            self.vocal_jaw_timer_s = dur;
+            self.vocal_jaw_peak = peak;
+        }
+
+        let target = if self.vocal_jaw_timer_s > 0.0 {
+            self.vocal_jaw_timer_s = (self.vocal_jaw_timer_s - dt).max(0.0);
+            self.vocal_jaw_peak
+        } else {
+            match input.action {
+                ActionClip::ChewDry | ActionClip::LickWet | ActionClip::LapWater => {
+                    0.26 + 0.12 * (TAU * self.breathing_phase * 4.0).sin().abs()
+                }
+                ActionClip::GroomFace => 0.24,
+                ActionClip::StretchWake => {
+                    0.35 * (PI * clamp_unit(input.action_phase)).sin().max(0.0)
+                }
+                _ => {
+                    if input.sleep_stage == SleepStage::DeepRem {
+                        0.10
+                    } else {
+                        0.0
+                    }
                 }
             }
-            1 => 0.10,
-            2 => 0.40,
-            3 => 0.60,
-            4 => 0.78,
-            5 => 0.88,
-            _ => 0.96,
         };
-        self.ear_flatten.step(flatten_target, 16.0, dt);
-
-        if input.sleep_stage == SleepStage::DeepRem {
-            let left_rem = self.rem_twitch * 0.24;
-            let right_rem = -self.rem_twitch * 0.20;
-            self.ear_left.step(left_rem, 18.0, dt);
-            self.ear_right.step(right_rem, 18.0, dt);
-            return;
-        }
-
-        self.ear_scan_timer_s -= dt;
-        if self.ear_scan_timer_s <= 0.0 {
-            self.ear_scan_timer_s = 2.0 + rng.next_f32() * 3.5;
-            let scan_amp = if input.sleep_stage == SleepStage::LightNrem {
-                0.24
-            } else {
-                0.32
-            };
-            self.ear_scan_left = (rng.next_f32() - 0.5) * 2.0 * scan_amp;
-            self.ear_scan_right = (rng.next_f32() - 0.5) * 2.0 * scan_amp;
-        }
-
-        let (mut left_target, mut right_target) =
-            if input.sensory.toy_active && input.sleep_stage != SleepStage::LightNrem {
-                let az = ((input.sensory.toy_x - input.cat_x) / 0.30).clamp(-1.0, 1.0);
-                (az * 0.75, az * 0.75)
-            } else {
-                let ptr_horiz = input.sensory.pointer_x - input.cat_x;
-                let ptr_vert = input.sensory.pointer_y - input.cat_y;
-                let pointer_dist = ptr_horiz.hypot(ptr_vert);
-                let pointer_audible = input.sensory.pointer_speed > 0.02
-                    || input.sensory.petting
-                    || (pointer_dist < 0.45
-                        && (input.sensory.pointer_x > 0.001 || input.sensory.pointer_y > 0.001));
-                if pointer_audible {
-                    let az = (ptr_horiz / 0.35).clamp(-1.0, 1.0);
-                    let gain = if input.sleep_stage == SleepStage::LightNrem {
-                        0.50
-                    } else {
-                        0.85
-                    };
-                    if az >= 0.0 {
-                        (
-                            az * 0.32 * gain + self.ear_scan_left * 0.4,
-                            az * 0.80 * gain + self.ear_scan_right * 0.25,
-                        )
-                    } else {
-                        (
-                            az * 0.80 * gain + self.ear_scan_left * 0.25,
-                            az * 0.32 * gain + self.ear_scan_right * 0.4,
-                        )
-                    }
-                } else {
-                    (self.ear_scan_left, self.ear_scan_right)
-                }
-            };
-
-        let splay = 0.35 * self.ear_flatten.pos;
-        left_target = (left_target - splay).clamp(-1.0, 1.0);
-        right_target = (right_target + splay).clamp(-1.0, 1.0);
-
-        self.ear_left.step(left_target, 26.0, dt);
-        self.ear_right.step(right_target, 26.0, dt);
+        self.jaw_open.step(target.clamp(0.0, 1.0), 22.0, dt);
     }
 
-    fn step_whiskers(&mut self, input: &BiomechInput, dt: f32) {
-        let mut target = if input.overstim_stage >= 4 || input.intention == IntentionKind::Retreat {
-            -0.80
+    fn step_body_tension(&mut self, dt: f32, input: &BiomechInput) {
+        let arousal = clamp_unit(input.arousal);
+        let speed = input.vx.hypot(input.vy);
+        let alert_override = is_alert_override(input);
+
+        let target = if input.overstim_stage >= 4 || input.intention == IntentionKind::Retreat {
+            (0.74 + 0.05 * f32::from(input.overstim_stage)).clamp(0.74, 0.98)
+        } else if input.posture == PostureState::CrouchStalk
+            || input.intention == IntentionKind::PlayStalk
+        {
+            0.84
+        } else if input.intention == IntentionKind::Zoomies {
+            0.78
         } else if input.overstim_stage >= 2 {
-            -0.38
-        } else if is_asleep(input.sleep_stage) {
-            0.0
-        } else if input.posture == PostureState::CrouchStalk
-            || input.intention == IntentionKind::PlayStalk
-            || input.action == ActionClip::BatToy
-            || input.action == ActionClip::Sniff
-            || input.sensory.toy_active
-        {
-            0.85
-        } else if matches!(
-            input.intention,
-            IntentionKind::WindowWatch | IntentionKind::Zoomies | IntentionKind::SeekPlayer
-        ) {
-            0.35
-        } else {
-            0.08
-        };
-
-        if input.sleep_stage == SleepStage::DeepRem {
-            target += self.rem_twitch * 0.35;
-        }
-
-        self.whisker_spread.step(target.clamp(-1.0, 1.0), 14.0, dt);
-    }
-
-    fn step_tail(&mut self, input: &BiomechInput, dt: f32) -> f32 {
-        let targets = compute_tail_targets(input);
-
-        self.tail_elevation.step(targets.elevation, 8.0, dt);
-        self.tail_curl.step(targets.curl, 8.0, dt);
-        self.tail_puff.step(targets.puff, 10.0, dt);
-        self.tail_sway_amp.step(targets.sway_amp, 12.0, dt);
-
-        self.tail_phase = (self.tail_phase + dt * targets.sway_hz).rem_euclid(1.0);
-        let raw_sin = (self.tail_phase * TAU).sin();
-        let wave = if input.overstim_stage >= 4 {
-            (1.6 * raw_sin).tanh() / 1.6_f32.tanh()
-        } else {
-            raw_sin
-        };
-
-        let rem_flick = if input.sleep_stage == SleepStage::DeepRem {
-            self.rem_twitch * 0.22 * (self.rem_twitch_phase * TAU).sin()
-        } else {
-            0.0
-        };
-
-        self.tail_sway_amp.pos * wave + rem_flick
-    }
-
-    fn step_body_tension(&mut self, input: &BiomechInput, dt: f32) {
-        let base = if input.sleep_stage == SleepStage::DeepRem
-            || matches!(
-                input.posture,
-                PostureState::SideSprawl | PostureState::BellyUp
-            ) {
-            0.08
-        } else if input.sleep_stage == SleepStage::LightNrem
-            || input.posture == PostureState::CurledBall
-        {
-            0.16
-        } else if input.sleep_stage == SleepStage::Drowsy || input.posture == PostureState::Loaf {
+            0.54 + 0.10 * f32::from(input.overstim_stage - 2)
+        } else if is_asleep(input.sleep_stage) && !alert_override {
+            match input.posture {
+                PostureState::BellyUp | PostureState::SideSprawl => 0.06,
+                _ => 0.12,
+            }
+        } else if input.sleep_stage == SleepStage::Drowsy {
             0.26
-        } else if input.intention == IntentionKind::Retreat {
-            0.90
-        } else if input.posture == PostureState::CrouchStalk
-            || input.intention == IntentionKind::PlayStalk
-        {
-            0.86
-        } else if input.intention == IntentionKind::Zoomies || input.action == ActionClip::BatToy {
-            0.82
-        } else if matches!(
-            input.posture,
-            PostureState::StretchBow | PostureState::ScratchUpright
-        ) {
-            0.66
+        } else if input.posture == PostureState::Loaf {
+            0.22
         } else {
-            0.34 + 0.20 * clamp_unit(input.arousal)
+            (0.28 + 0.34 * arousal + (speed * 0.85).min(0.25)).clamp(0.15, 0.85)
         };
-
-        let overstim_add = 0.12 * f32::from(input.overstim_stage.min(6));
-        let target = (base + overstim_add).clamp(0.05, 1.0);
-        self.body_tension.step(target, 6.5, dt);
+        self.body_tension.step(target, 9.0, dt);
     }
 
-    fn step_purr_and_solicitation(&mut self, input: &BiomechInput, dt: f32) {
+    fn step_purr(&mut self, dt: f32, input: &BiomechInput) {
         if input.overstim_stage >= 1 {
             self.purr_intensity.snap(0.0);
             self.solicitation_weight.snap(0.0);
             return;
         }
 
-        let suppressed = input.sleep_stage == SleepStage::DeepRem
+        let is_hunting = input.posture == PostureState::CrouchStalk
             || matches!(
                 input.intention,
-                IntentionKind::PlayStalk
-                    | IntentionKind::Zoomies
-                    | IntentionKind::Retreat
-                    | IntentionKind::Eat
-                    | IntentionKind::Drink
+                IntentionKind::PlayStalk | IntentionKind::Zoomies | IntentionKind::Retreat
             );
-
-        let mut target_purr = 0.0_f32;
-        if !suppressed {
-            if input.sensory.petting && is_loved_zone(input.sensory.pet_zone) {
-                target_purr = target_purr.max(0.86 + 0.10 * clamp_unit(input.trust));
-            } else if input.sensory.petting
-                && matches!(input.sensory.pet_zone, PetZone::Back | PetZone::TailBase)
-                && input.valence > 0.05
-                && input.trust >= 0.30
-            {
-                target_purr = target_purr.max(0.58 + 0.16 * clamp_unit(input.trust));
-            }
-
-            if input.brush_boost {
-                target_purr = target_purr.max(0.82);
-            }
-
-            if matches!(input.action, ActionClip::Knead | ActionClip::HeadBunt) {
-                target_purr = target_purr.max(0.78);
-            }
-
-            if input.valence >= 0.50 && input.arousal <= 0.50 && input.trust >= 0.35 {
-                let bliss = ((input.valence - 0.50) / 0.50).clamp(0.0, 1.0);
-                target_purr = target_purr.max(0.36 + 0.44 * bliss);
-            }
-
-            if matches!(
-                input.intention,
-                IntentionKind::SeekPlayer | IntentionKind::BegAtBowl
-            ) && input.hunger >= 0.45
-                && input.trust >= 0.25
-                && input.valence >= -0.05
-            {
-                let hunger_pull = ((input.hunger - 0.45) / 0.55).clamp(0.0, 1.0);
-                target_purr = target_purr.max(0.45 + 0.30 * hunger_pull);
-            }
+        if is_hunting {
+            self.purr_intensity.step(0.0, 12.0, dt);
+            self.solicitation_weight.step(0.0, 10.0, dt);
+            return;
         }
 
-        let target_solicitation = if is_asleep(input.sleep_stage) || input.hunger < 0.40 {
-            0.0
+        let valence = input.valence.clamp(-1.0, 1.0);
+        let trust = clamp_unit(input.trust);
+        let hunger = clamp_unit(input.hunger);
+        let social_need = clamp_unit(input.social_need);
+        let loved_pet = input.sensory.petting && is_loved_zone(input.sensory.pet_zone);
+        let soliciting = matches!(
+            input.intention,
+            IntentionKind::SeekPlayer | IntentionKind::BegAtBowl
+        ) && (hunger >= 0.40 || social_need >= 0.50);
+
+        let mut purr_target = 0.0_f32;
+        if loved_pet {
+            purr_target = purr_target.max((0.68 + 0.28 * valence.max(0.0)).clamp(0.60, 0.98));
+        } else if input.sensory.petting
+            && matches!(
+                input.sensory.pet_zone,
+                PetZone::Back | PetZone::TailBase | PetZone::NeckChest
+            )
+            && input.sensory.pet_dir_dot >= -0.25
+        {
+            purr_target = purr_target.max((0.46 + 0.24 * valence.max(0.0)).clamp(0.35, 0.78));
+        }
+        if input.action == ActionClip::Knead || input.action == ActionClip::HeadBunt {
+            purr_target = purr_target.max(0.76);
+        }
+        if input.welcome_home_active && trust >= 0.30 {
+            purr_target = purr_target.max(0.68);
+        }
+        if input.brush_boost {
+            purr_target = purr_target.max(0.84);
+        }
+        if soliciting {
+            let solic_strength = ((hunger - 0.35).max(social_need - 0.45) / 0.55).clamp(0.0, 1.0);
+            purr_target = purr_target.max(0.38 + 0.44 * solic_strength);
+        }
+        if valence >= 0.50 && trust >= 0.55 && !is_asleep(input.sleep_stage) {
+            purr_target = purr_target.max((0.28 + 0.35 * (valence - 0.50) * 2.0).clamp(0.20, 0.65));
+        }
+        if is_asleep(input.sleep_stage)
+            && input.sleep_stage == SleepStage::LightNrem
+            && valence >= 0.60
+        {
+            purr_target = purr_target.max(0.24);
+        }
+
+        let solicitation_target = if soliciting {
+            let hunger_term = ((hunger - 0.35) / 0.55).clamp(0.0, 1.0);
+            let social_term = ((social_need - 0.45) / 0.50).clamp(0.0, 1.0) * 0.65;
+            hunger_term.max(social_term).clamp(0.0, 1.0)
+        } else if hunger >= 0.70 && loved_pet {
+            0.35
         } else {
-            let hunger_factor = ((input.hunger - 0.40) / 0.50).clamp(0.0, 1.0);
-            let context_weight = match input.intention {
-                IntentionKind::BegAtBowl => 1.0,
-                IntentionKind::SeekPlayer => 0.85,
-                _ if input.sensory.petting && input.hunger >= 0.55 => 0.50,
-                _ => 0.0,
-            };
-            (hunger_factor * context_weight).clamp(0.0, 1.0)
+            0.0
         };
 
-        self.purr_intensity.step(target_purr, 3.2, dt);
-        self.solicitation_weight.step(target_solicitation, 3.8, dt);
+        let purr_omega = if purr_target > self.purr_intensity.pos {
+            3.2
+        } else {
+            4.5
+        };
+        self.purr_intensity.step(purr_target, purr_omega, dt);
+        self.solicitation_weight.step(solicitation_target, 3.6, dt);
     }
 
-    fn step_fur_strokes_and_coat(&mut self, input: &BiomechInput, dt: f32) {
-        let decay = (-dt * FUR_STROKE_DECAY_RATE).exp();
-        for stroke in &mut self.fur_strokes {
-            stroke.age_secs += dt;
-            stroke.strength *= decay;
-        }
-        self.fur_strokes.retain(|stroke| {
-            stroke.age_secs < FUR_STROKE_LIFETIME_SECS && stroke.strength >= FUR_STROKE_MIN_STRENGTH
-        });
-
+    fn step_coat_and_fur_strokes(&mut self, dt: f32, input: &BiomechInput) {
         self.fur_stroke_cooldown_s = (self.fur_stroke_cooldown_s - dt).max(0.0);
 
+        let decay_factor = (-dt / FUR_STROKE_DECAY_TAU_SECS).exp();
+        for stroke in &mut self.fur_strokes {
+            stroke.age_secs += dt;
+            stroke.strength = (stroke.strength * decay_factor).clamp(0.0, 1.0);
+        }
+        self.fur_strokes
+            .retain(|s| s.age_secs <= FUR_STROKE_MAX_AGE_SECS && s.strength > 0.02);
+
         if input.sensory.petting && input.sensory.pet_zone != PetZone::None {
-            if self.fur_stroke_cooldown_s <= 0.0 || input.brush_boost {
+            if self.fur_stroke_cooldown_s <= 0.0 || !self.prev_petting {
                 let (dx, dy) = self.compute_stroke_direction(input);
-                let speed_boost = (input.sensory.pointer_speed * 0.8).clamp(0.0, 1.0);
-                let mut strength = (0.55 + 0.45 * speed_boost).clamp(0.45, 1.0);
-                if input.brush_boost {
-                    strength = strength.max(0.88);
-                }
+                let speed_boost = (input.sensory.pointer_speed * 0.35).clamp(0.0, 0.30);
+                let strength = (0.68 + speed_boost).clamp(0.40, 1.0);
                 self.push_fur_stroke(FurStroke {
                     zone: input.sensory.pet_zone.as_u8(),
                     dx,
@@ -753,49 +1345,35 @@ impl BiomechState {
                     strength,
                     age_secs: 0.0,
                 });
-                self.fur_stroke_cooldown_s = FUR_STROKE_COOLDOWN_SECS;
+                self.fur_stroke_cooldown_s = FUR_STROKE_SAMPLE_INTERVAL_SECS;
             }
-        } else {
-            self.fur_stroke_cooldown_s = 0.0;
-            if input.brush_boost {
-                let grain_dx = if input.facing_right { -0.92 } else { 0.92 };
-                self.push_fur_stroke(FurStroke {
-                    zone: PetZone::Back.as_u8(),
-                    dx: grain_dx,
-                    dy: 0.22,
-                    strength: 0.88,
-                    age_secs: 0.0,
-                });
-            }
+        } else if input.brush_boost {
+            let grain_dx = if input.facing_right { -0.92 } else { 0.92 };
+            self.push_fur_stroke(FurStroke {
+                zone: PetZone::Back.as_u8(),
+                dx: grain_dx,
+                dy: 0.18,
+                strength: 0.95,
+                age_secs: 0.0,
+            });
+            self.fur_stroke_cooldown_s = FUR_STROKE_SAMPLE_INTERVAL_SECS;
         }
 
-        if input.overstim_stage == 3 {
-            if self.prev_overstim_stage == 3 {
-                self.ripple_phase = (self.ripple_phase + dt * 1.4).rem_euclid(1.0);
-                let wave = (self.ripple_phase * TAU).sin().abs();
-                self.back_skin_ripple = (0.30 + 0.60 * wave * wave).clamp(0.0, 1.0);
-            } else {
-                self.ripple_phase = 0.20;
-                self.back_skin_ripple = 0.85;
-            }
-        } else if input.overstim_stage == 4 && input.sensory.petting {
-            self.ripple_phase = (self.ripple_phase + dt * 1.8).rem_euclid(1.0);
-            self.back_skin_ripple =
-                (0.20 + 0.28 * (self.ripple_phase * TAU).sin().abs()).clamp(0.0, 1.0);
-        } else {
-            self.back_skin_ripple *= (-8.0 * dt).exp();
-            if self.back_skin_ripple < 0.005 {
-                self.back_skin_ripple = 0.0;
-            }
-        }
-
+        let grooming_need = clamp_unit(input.grooming_need);
+        let gloss_baseline = (0.84 - 0.56 * grooming_need).clamp(0.24, 0.88);
         if input.brush_boost {
-            self.coat_gloss = (self.coat_gloss + 0.22).min(1.0);
-        } else if input.action == ActionClip::GroomFace || input.intention == IntentionKind::Groom {
-            self.coat_gloss = (self.coat_gloss + 0.04 * dt).min(0.84);
+            let lifted = (self.coat_gloss.pos + 0.28).clamp(0.75, 1.0);
+            self.coat_gloss.snap(lifted);
+        } else if input.action == ActionClip::GroomFace {
+            self.coat_gloss.step(0.86, 1.8, dt);
+        } else if input.sensory.petting
+            && input.overstim_stage == 0
+            && input.sensory.pet_dir_dot >= 0.0
+        {
+            self.coat_gloss
+                .step((gloss_baseline + 0.16).min(0.94), 1.4, dt);
         } else {
-            let relax = 1.0 - (-dt * 0.005).exp();
-            self.coat_gloss += (BASELINE_COAT_GLOSS - self.coat_gloss) * relax;
+            self.coat_gloss.step(gloss_baseline, 0.45, dt);
         }
     }
 
@@ -824,26 +1402,95 @@ impl BiomechState {
 struct TailTargets {
     elevation: f32,
     curl: f32,
+    hook: f32,
+    tuck: f32,
     puff: f32,
     sway_hz: f32,
     sway_amp: f32,
 }
 
-fn compute_tail_targets(input: &BiomechInput) -> TailTargets {
-    let sleeping_posture = matches!(
-        input.posture,
-        PostureState::CurledBall | PostureState::SideSprawl | PostureState::BellyUp
-    );
-    let happy_greeting = !is_asleep(input.sleep_stage)
-        && !sleeping_posture
-        && input.overstim_stage == 0
-        && (matches!(
-            input.intention,
-            IntentionKind::SeekPlayer | IntentionKind::BegAtBowl
-        ) || input.action == ActionClip::HeadBunt
-            || (input.valence >= 0.45 && input.posture != PostureState::CrouchStalk));
+struct GazeHeadGoal {
+    gaze_x: f32,
+    gaze_y: f32,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+    eye_omega: f32,
+    head_omega: f32,
+}
 
-    let elevation = if is_asleep(input.sleep_stage) || sleeping_posture {
+impl GazeHeadGoal {
+    const fn new(
+        gaze_x: f32,
+        gaze_y: f32,
+        yaw: f32,
+        pitch: f32,
+        roll: f32,
+        eye_omega: f32,
+        head_omega: f32,
+    ) -> Self {
+        Self {
+            gaze_x,
+            gaze_y,
+            yaw,
+            pitch,
+            roll,
+            eye_omega,
+            head_omega,
+        }
+    }
+}
+
+fn ear_flatten_target(input: &BiomechInput) -> f32 {
+    let mut flatten = match input.overstim_stage {
+        0 => {
+            if input.intention == IntentionKind::Retreat {
+                0.85
+            } else if input.sulk_timer_s > 0.0 {
+                0.26
+            } else if input.valence < -0.25 {
+                ((-input.valence - 0.25) * 0.70).clamp(0.0, 0.50)
+            } else {
+                0.0
+            }
+        }
+        1 => 0.14,
+        2 => 0.38,
+        3 => 0.60,
+        4 => 0.80,
+        5 => 0.90,
+        _ => 0.96,
+    };
+    if input.action == ActionClip::GentlePawPush {
+        flatten = flatten.max(0.82);
+    }
+    flatten
+}
+
+fn ear_base_pitch(input: &BiomechInput, flatten_target: f32) -> f32 {
+    let alert_v = input.intention == IntentionKind::PlayStalk
+        || input.action == ActionClip::CuriosityFreeze
+        || input.telegraph_s > 0.0;
+    if flatten_target > 0.12 {
+        -flatten_target * 0.85
+    } else if alert_v {
+        0.65
+    } else if input.sensory.petting
+        && is_loved_zone(input.sensory.pet_zone)
+        && input.overstim_stage == 0
+    {
+        -0.12
+    } else {
+        0.06
+    }
+}
+
+fn tail_elevation_target(
+    input: &BiomechInput,
+    sleeping_posture: bool,
+    happy_greeting: bool,
+) -> f32 {
+    if is_asleep(input.sleep_stage) || sleeping_posture {
         0.08
     } else if input.posture == PostureState::Loaf {
         0.14
@@ -857,6 +1504,8 @@ fn compute_tail_targets(input: &BiomechInput) -> TailTargets {
         || input.intention == IntentionKind::PlayStalk
     {
         0.24
+    } else if input.sensory.petting && input.sensory.pet_zone == PetZone::TailBase {
+        0.95
     } else if happy_greeting {
         0.86
     } else if matches!(
@@ -868,9 +1517,11 @@ fn compute_tail_targets(input: &BiomechInput) -> TailTargets {
         0.55
     } else {
         (0.50 + 0.24 * input.valence.clamp(-0.5, 1.0)).clamp(0.15, 0.85)
-    };
+    }
+}
 
-    let curl = if is_asleep(input.sleep_stage)
+fn tail_curl_target(input: &BiomechInput, happy_greeting: bool) -> f32 {
+    if is_asleep(input.sleep_stage)
         || matches!(input.posture, PostureState::CurledBall | PostureState::Loaf)
     {
         0.88
@@ -891,6 +1542,53 @@ fn compute_tail_targets(input: &BiomechInput) -> TailTargets {
         0.65
     } else {
         0.36
+    }
+}
+
+fn compute_tail_targets(input: &BiomechInput) -> TailTargets {
+    let sleeping_posture = matches!(
+        input.posture,
+        PostureState::CurledBall | PostureState::SideSprawl | PostureState::BellyUp
+    );
+    let happy_greeting = !is_asleep(input.sleep_stage)
+        && !sleeping_posture
+        && input.overstim_stage == 0
+        && (input.welcome_home_active
+            || matches!(
+                input.intention,
+                IntentionKind::SeekPlayer | IntentionKind::BegAtBowl
+            )
+            || input.action == ActionClip::HeadBunt
+            || (input.valence >= 0.45 && input.posture != PostureState::CrouchStalk));
+
+    let elevation = tail_elevation_target(input, sleeping_posture, happy_greeting);
+    let curl = tail_curl_target(input, happy_greeting);
+
+    let hook = if happy_greeting {
+        if input.welcome_home_active {
+            0.88
+        } else {
+            0.72
+        }
+    } else if input.sensory.petting
+        && is_loved_zone(input.sensory.pet_zone)
+        && input.overstim_stage == 0
+    {
+        0.64
+    } else if input.overstim_stage >= 2 || input.intention == IntentionKind::Retreat {
+        0.0
+    } else {
+        0.20
+    };
+
+    let tuck = if input.intention == IntentionKind::Retreat {
+        0.86
+    } else if input.overstim_stage >= 5 {
+        0.52
+    } else if input.sulk_timer_s > 0.0 {
+        0.35
+    } else {
+        0.0
     };
 
     let puff = if input.intention == IntentionKind::Retreat {
@@ -912,6 +1610,8 @@ fn compute_tail_targets(input: &BiomechInput) -> TailTargets {
     TailTargets {
         elevation,
         curl,
+        hook,
+        tuck,
         puff,
         sway_hz,
         sway_amp,
@@ -928,7 +1628,7 @@ fn tail_sway_params(input: &BiomechInput, happy_greeting: bool) -> (f32, f32) {
     } else if input.overstim_stage == 2 {
         (1.1, 0.30)
     } else if is_asleep(input.sleep_stage) {
-        (0.15, 0.03)
+        (0.12, 0.02)
     } else if input.posture == PostureState::CrouchStalk
         || input.intention == IntentionKind::PlayStalk
     {
@@ -936,35 +1636,55 @@ fn tail_sway_params(input: &BiomechInput, happy_greeting: bool) -> (f32, f32) {
     } else if input.intention == IntentionKind::Zoomies || input.action == ActionClip::BatToy {
         (1.75, 0.62)
     } else if happy_greeting {
-        (0.75, 0.22)
+        (0.65, 0.16)
     } else {
-        (0.40, 0.14)
+        (0.25, 0.04)
     }
 }
 
 fn resting_eyelid_aperture(input: &BiomechInput, is_stalking: bool) -> f32 {
-    if input.sleep_stage == SleepStage::Drowsy {
-        return 0.44;
-    }
-    if input.action == ActionClip::GroomFace {
-        return 0.36;
-    }
     if is_stalking
         || matches!(
             input.intention,
             IntentionKind::Zoomies | IntentionKind::Retreat
         )
         || input.overstim_stage >= 2
+        || input.action == ActionClip::CuriosityFreeze
     {
         return 0.96;
+    }
+    if input.sleep_stage == SleepStage::Drowsy {
+        return 0.44;
+    }
+    if input.action == ActionClip::GroomFace {
+        return 0.36;
     }
     if input.sensory.petting && is_loved_zone(input.sensory.pet_zone) && input.overstim_stage == 0 {
         return 0.28;
     }
+    let drowsy_ramp = ((clamp_unit(input.sleep_pressure) - 0.50) * 0.45).clamp(0.0, 0.24);
     if input.valence >= 0.45 && input.arousal <= 0.35 && input.overstim_stage == 0 {
-        return 0.72;
+        return (0.72 - drowsy_ramp).clamp(0.45, 0.78);
     }
-    0.88
+    (0.88 - drowsy_ramp).clamp(0.54, 0.92)
+}
+
+fn is_alert_override(input: &BiomechInput) -> bool {
+    input.overstim_stage >= 2
+        || matches!(
+            input.intention,
+            IntentionKind::Retreat | IntentionKind::PlayStalk | IntentionKind::Zoomies
+        )
+        || input.posture == PostureState::CrouchStalk
+        || input.action == ActionClip::GentlePawPush
+}
+
+fn room_delta_to_angles(dx: f32, dy: f32, facing_right: bool) -> (f32, f32) {
+    let forward = if facing_right { 1.0 } else { -1.0 };
+    let lateral = dx * forward;
+    let yaw = (lateral * 2.2).clamp(-1.15, 1.15);
+    let pitch = (-dy * 1.4).clamp(-0.42, 0.36);
+    (yaw, pitch)
 }
 
 fn sanitize_dt(dt_secs: f32) -> f32 {
@@ -988,17 +1708,20 @@ const fn is_asleep(stage: SleepStage) -> bool {
 }
 
 const fn is_loved_zone(zone: PetZone) -> bool {
-    matches!(zone, PetZone::Chin | PetZone::Cheek | PetZone::Forehead)
+    matches!(
+        zone,
+        PetZone::Chin | PetZone::Cheek | PetZone::Forehead | PetZone::NeckChest
+    )
 }
 
 fn slow_blink_closure(progress: f32) -> f32 {
-    if progress < 0.25 {
-        let ramp = (progress / 0.25).clamp(0.0, 1.0);
+    if progress < 0.22 {
+        let ramp = (progress / 0.22).clamp(0.0, 1.0);
         0.5 - 0.5 * (PI * ramp).cos()
-    } else if progress <= 0.70 {
+    } else if progress <= 0.46 {
         1.0
     } else {
-        let ramp = ((progress - 0.70) / 0.30).clamp(0.0, 1.0);
+        let ramp = ((progress - 0.46) / 0.54).clamp(0.0, 1.0);
         0.5 + 0.5 * (PI * ramp).cos()
     }
 }
@@ -1044,6 +1767,19 @@ mod tests {
             valence: 0.25,
             trust: 0.60,
             hunger: 0.20,
+            grooming_need: 0.20,
+            social_need: 0.25,
+            sleep_pressure: 0.30,
+            target_x: 0.48,
+            target_y: 0.70,
+            look_target_x: 0.48,
+            look_target_y: 0.70,
+            telegraph_s: 0.0,
+            move_speed: 0.0,
+            action_phase: 0.0,
+            vocal_event: VocalKind::None,
+            sulk_timer_s: 0.0,
+            welcome_home_active: false,
             sensory: SensoryInput::default(),
             slow_blink_trigger: false,
             brush_boost: false,
@@ -1243,17 +1979,23 @@ mod tests {
 
         blink_input.slow_blink_trigger = false;
         let mut min_lid = 1.0_f32;
+        let mut max_lower = 0.0_f32;
         for _ in 0..24 {
             let step_out = state.step(&blink_input, &mut rng);
             min_lid = min_lid.min(step_out.cat.eyelid_open);
+            max_lower = max_lower.max(step_out.cat.eyelid_lo_l);
         }
         assert!(
             min_lid < 0.18,
             "slow blink should softly close eyelids mid-cycle, min_lid={min_lid}"
         );
+        assert!(
+            max_lower >= 0.24,
+            "slow blink should lift lower eyelid smile squint, max_lower={max_lower}"
+        );
 
         let mut after_blink = first;
-        for _ in 0..35 {
+        for _ in 0..42 {
             after_blink = state.step(&blink_input, &mut rng);
         }
         assert_eq!(after_blink.cat.blink_mode, BlinkMode::Normal);
@@ -1434,8 +2176,14 @@ mod tests {
             out.cat.fur_strokes.len()
         );
 
+        let mut dirty_input = calm_awake_input(1.0 / 15.0);
+        dirty_input.grooming_need = 0.90;
+        for _ in 0..45 {
+            out = state.step(&dirty_input, &mut rng);
+        }
         let gloss_before = out.cat.coat_gloss;
-        let mut brush_input = calm_awake_input(1.0 / 30.0);
+        let mut brush_input = dirty_input;
+        brush_input.dt_secs = 1.0 / 30.0;
         brush_input.brush_boost = true;
         let brushed = state.step(&brush_input, &mut rng);
         assert!(
@@ -1509,6 +2257,69 @@ mod tests {
         assert!(
             min_awake_lid < 0.35,
             "natural stochastic blink should fire within 11s awake, min_lid={min_awake_lid}"
+        );
+    }
+
+    #[test]
+    fn microlife_fixation_stillness_drowsy_retreat_override_and_tail_flick_hold() {
+        let mut rng = Rng64::new(808);
+        let mut state = BiomechState::new();
+        let input = calm_awake_input(1.0 / 30.0);
+
+        let mut still_frames = 0_u32;
+        let mut prev_yaw = 0.0_f32;
+        let mut saw_tip_flick = false;
+        let mut saw_breath_expand = false;
+        for idx in 0_u32..900 {
+            let out = state.step(&input, &mut rng);
+            let dyaw_per_sec = (out.cat.head_yaw - prev_yaw).abs() * 30.0;
+            if idx > 5 && dyaw_per_sec < 0.06 {
+                still_frames += 1;
+            }
+            prev_yaw = out.cat.head_yaw;
+            if out.cat.tail_tip_flick.abs() > 0.20 {
+                saw_tip_flick = true;
+            }
+            if out.cat.breath_expand > 0.70 {
+                saw_breath_expand = true;
+            }
+        }
+        let still_ratio = f64::from(still_frames) / 894.0;
+        assert!(
+            still_ratio >= 0.70,
+            "punctuated fixations must stay >= 70% dead still, got {still_ratio:.2}"
+        );
+        assert!(
+            saw_tip_flick,
+            "calm idle must emit intermittent distal tail_tip_flick"
+        );
+        assert!(
+            saw_breath_expand,
+            "organic respiration must emit breath_expand peaks"
+        );
+
+        let mut retreat_drowsy = calm_awake_input(1.0 / 30.0);
+        retreat_drowsy.sleep_stage = SleepStage::Drowsy;
+        retreat_drowsy.intention = IntentionKind::Retreat;
+        retreat_drowsy.overstim_stage = 6;
+        let mut out = state.step(&retreat_drowsy, &mut rng);
+        for _ in 0..30 {
+            out = state.step(&retreat_drowsy, &mut rng);
+        }
+        assert!(
+            out.cat.eyelid_open > 0.85,
+            "Retreat must override Drowsy eyelids, got {}",
+            out.cat.eyelid_open
+        );
+        assert!(
+            out.cat.body_tension > 0.70,
+            "Retreat must override Drowsy body_tension, got {}",
+            out.cat.body_tension
+        );
+        assert!(
+            out.cat.tail_tuck > 0.60,
+            "Retreat must tuck tail, got {}",
+            out.cat.tail_tuck
         );
     }
 }

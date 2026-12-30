@@ -1,5 +1,13 @@
 #![forbid(unsafe_code)]
 
+//! Core biological simulation engine for a virtual cat companion.
+//!
+//! `cat-core` is deterministic, pure Rust with zero external crate dependencies. It couples
+//! breed morphology and temperament ([`genome`]), homeostatic drives and Borbély sleep cycles
+//! ([`physiology`]), an IAUS utility-AI + ritual HFSM mind ([`brain`]), critically damped
+//! procedural biomechanics and 8-channel micro-life ([`biomechanics`]), circadian room solar
+//! geometry ([`room`]), and `CAT0` binary save / JSON snapshot serialization ([`save`]).
+
 pub mod biomechanics;
 pub mod brain;
 pub mod genome;
@@ -15,101 +23,121 @@ use crate::biomechanics::{BiomechInput, BiomechOutput, BiomechState};
 use crate::brain::{BrainInput, BrainOutput, BrainState};
 use crate::physiology::{PhysioStepCtx, PhysiologyState};
 use crate::room::{RoomState, SolarState};
-use crate::save::{MAX_OFFLINE_CATCHUP_SECS, SaveError, SavePayload};
+use crate::save::{SaveError, SavePayload, decode_cat0, encode_cat0, safe_offline_delta_secs};
 use crate::types::{
-    ActionClip, AudioSnapshot, BreedArchetypeId, BreedBehaviorProfile, BreedSnapshot,
-    CatVisualGenome, FoleyKind, FoodKind, FrameSnapshot, IntentionKind, PetZone, PostureState,
-    RecapSnapshot, Rng64, RoomAnchorId, SensoryInput, SleepStage, TimeSnapshot, VocalKind,
+    ActionClip, AudioEvent, AudioEventKind, AudioSnapshot, BreedArchetypeId, BreedBehaviorProfile,
+    BreedSnapshot, CatVisualGenome, FoleyKind, FoodKind, FrameSnapshot, IntentionKind,
+    MAX_AUDIO_EVENTS, PetZone, PostureState, RecapSnapshot, Rng64, RoomAnchorId, SensoryInput,
+    SleepStage, SurfaceKind, TimeSnapshot, VocalKind,
 };
 
+const MS_PER_SEC: u64 = 1_000;
+const SECS_PER_DAY: u64 = 86_400;
+const MS_PER_DAY_U64: u64 = 86_400_000;
+const MS_PER_MIN_I32: i32 = 60_000;
 const MAX_LIVE_DT_SECS: f32 = 0.25;
 const OFFLINE_BUCKET_SECS: u64 = 300;
 const OFFLINE_BUCKET_SECS_F32: f32 = 300.0;
-const ZERO_GUILT_THRESHOLD_SECS: u64 = 64_800;
-const OFFLINE_SETTLE_STEPS: u32 = 240;
-const OFFLINE_SETTLE_DT_SECS: f32 = 0.25;
-const SECS_PER_DAY: u64 = 86_400;
-const MS_PER_SEC: u64 = 1_000;
-const MS_PER_DAY_U64: u64 = 86_400_000;
-const MS_PER_DAY_I64: i64 = 86_400_000;
-const MS_PER_MIN_I64: i64 = 60_000;
-const SUNBEAM_ANCHOR_WARMTH: f32 = 0.25;
+const OFFLINE_SETTLE_STEPS: u8 = 60;
+const OFFLINE_SETTLE_DT_SECS: f32 = 0.1;
+const SUNBEAM_ANCHOR_WARMTH: f32 = 0.30;
+const WELCOME_HOME_MIN_ABSENCE_SECS: u64 = 300;
+
+const CUE_FOOD_SERVED: u8 = 1 << 0;
+const CUE_SLOW_BLINK: u8 = 1 << 1;
+const CUE_BRUSH_BOOST: u8 = 1 << 2;
+const CUE_WELCOME_HOME: u8 = 1 << 3;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct PendingCues {
-    food_just_served: bool,
-    slow_blink: bool,
-    brush_boost: bool,
+    flags: u8,
+    call_target: Option<(f32, f32)>,
+}
+
+impl PendingCues {
+    const fn set(&mut self, bit: u8) {
+        self.flags |= bit;
+    }
+
+    const fn has(self, bit: u8) -> bool {
+        (self.flags & bit) != 0
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 struct OfflineActivityLog {
-    sunbeam_naps: u32,
-    cozy_naps: u32,
-    ate_kibble: u32,
-    ate_wet: u32,
-    ate_treat: u32,
-    drank_fountain: u32,
-    drank_still: u32,
-    window_watches: u32,
-    grooms: u32,
-    scratches: u32,
-    plays: u32,
-    box_visits: u32,
+    sunbeam_naps: u16,
+    cozy_naps: u16,
+    ate_wet: u16,
+    ate_kibble: u16,
+    ate_treat: u16,
+    drank_fountain: u16,
+    drank_still: u16,
+    window_watches: u16,
+    grooms: u16,
+    scratches: u16,
+    plays: u16,
+    box_visits: u16,
 }
 
 struct StationaryRefs<'a> {
     profile: &'a BreedBehaviorProfile,
     visual: &'a CatVisualGenome,
-    room: &'a RoomState,
     physiology: &'a PhysiologyState,
     brain: &'a BrainState,
+    room: &'a RoomState,
     sensory: &'a SensoryInput,
 }
 
 struct StationaryMeta<'a> {
     local_hour: f32,
-    solar: SolarState,
+    solar: &'a SolarState,
     days_together: u32,
     vocal_seq: u32,
     foley_seq: u32,
+    audio_events: [AudioEvent; MAX_AUDIO_EVENTS],
+    audio_event_count: u8,
     offline_summary: &'a str,
 }
 
-/// Complete deterministic feline companion simulation integrating genome, room, physiology, brain, biomechanics, and persistence.
+/// Top-level deterministic cat companion simulation engine.
 #[derive(Debug, Clone)]
 pub struct CatSimulation {
+    adoption_seed: u64,
+    rng: Rng64,
     profile: BreedBehaviorProfile,
     visual: CatVisualGenome,
-    room: RoomState,
     physiology: PhysiologyState,
     brain: BrainState,
     biomech: BiomechState,
+    room: RoomState,
     sensory: SensoryInput,
-    rng: Rng64,
+    pending: PendingCues,
     last_utc_ms: u64,
     tz_offset_min: i16,
-    clock_override_hour: Option<f32>,
     total_sim_secs: u64,
-    sub_sec_accum: f32,
+    sim_frac_secs: f32,
     days_together: u32,
+    clock_override_hour: Option<f32>,
     idle_user_secs: f32,
     vocal_seq: u32,
     foley_seq: u32,
+    audio_event_seq: u32,
+    audio_events: [AudioEvent; MAX_AUDIO_EVENTS],
+    audio_event_count: u8,
     offline_summary: String,
-    pending: PendingCues,
     snapshot: FrameSnapshot,
 }
 
 impl CatSimulation {
-    /// Creates a new companion simulation for `breed_id` anchored to `now_utc_ms`, `tz_offset_min`, and deterministic `seed`.
+    /// Creates a new newly-adopted cat simulation seeded deterministically from `seed`.
     #[must_use]
-    pub fn new(breed_id: BreedArchetypeId, now_utc_ms: u64, tz_offset_min: i16, seed: u64) -> Self {
+    pub fn new(breed: BreedArchetypeId, now_utc_ms: u64, tz_offset_min: i16, seed: u64) -> Self {
         let mut rng = Rng64::new(seed);
-        let profile = genome::adopt_profile(breed_id, &mut rng);
-        let visual = genome::breed_visual(breed_id);
-        let room = RoomState::new_default();
+        let profile = genome::adopt_profile(breed, &mut rng);
+        let visual = genome::breed_visual(breed);
         let physiology = PhysiologyState::new_adopted(&profile);
+        let room = RoomState::new_default();
         let local_hour = local_hour_from_utc(now_utc_ms, tz_offset_min);
         let solar = room.compute_solar(local_hour);
         let start_anchor = initial_anchor(&solar);
@@ -117,56 +145,73 @@ impl CatSimulation {
         let brain = BrainState::new_at(start_anchor, start_pos);
         let mut biomech = BiomechState::new();
         let sensory = SensoryInput::default();
+        let audio_events = [AudioEvent::default(); MAX_AUDIO_EVENTS];
+
         let refs = StationaryRefs {
             profile: &profile,
             visual: &visual,
-            room: &room,
             physiology: &physiology,
             brain: &brain,
+            room: &room,
             sensory: &sensory,
         };
         let meta = StationaryMeta {
             local_hour,
-            solar,
+            solar: &solar,
             days_together: 1,
             vocal_seq: 0,
             foley_seq: 0,
+            audio_events,
+            audio_event_count: 0,
             offline_summary: "",
         };
         let snapshot = build_stationary_snapshot(&refs, &mut biomech, &mut rng, &meta);
 
         Self {
+            adoption_seed: seed,
+            rng,
             profile,
             visual,
-            room,
             physiology,
             brain,
             biomech,
+            room,
             sensory,
-            rng,
+            pending: PendingCues::default(),
             last_utc_ms: now_utc_ms,
             tz_offset_min,
-            clock_override_hour: None,
             total_sim_secs: 0,
-            sub_sec_accum: 0.0,
+            sim_frac_secs: 0.0,
             days_together: 1,
+            clock_override_hour: None,
             idle_user_secs: 0.0,
             vocal_seq: 0,
             foley_seq: 0,
+            audio_event_seq: 0,
+            audio_events,
+            audio_event_count: 0,
             offline_summary: String::new(),
-            pending: PendingCues::default(),
             snapshot,
         }
     }
 
-    /// Switches the active companion to `breed_id`, updating behavior and coat genomes and resetting posture and status cleanly.
-    pub fn set_breed(&mut self, breed_id: BreedArchetypeId) {
-        self.profile = genome::adopt_profile(breed_id, &mut self.rng);
-        self.visual = genome::breed_visual(breed_id);
+    /// Returns the adopted immutable behavioral profile for this cat.
+    #[must_use]
+    pub const fn behavior_profile(&self) -> BreedBehaviorProfile {
+        self.profile
+    }
+
+    /// Switches the active cat breed immediately while preserving room time and session context.
+    pub fn set_breed(&mut self, breed: BreedArchetypeId) {
+        let mut adopt_rng = Rng64::new(self.adoption_seed);
+        self.profile = genome::adopt_profile(breed, &mut adopt_rng);
+        self.visual = genome::breed_visual(breed);
         self.physiology.stimulation_load = 0.0;
+        self.physiology.overstim_stage_latched = 0;
+        self.physiology.wariness = 0.0;
+        self.physiology.sulk_timer_s = 0.0;
         self.physiology.sleep_stage = SleepStage::Awake;
         self.physiology.sleep_cycle_secs = 0.0;
-        self.pending = PendingCues::default();
 
         let local_hour = self.effective_local_hour(self.last_utc_ms);
         let solar = self.room.compute_solar(local_hour);
@@ -174,185 +219,324 @@ impl CatSimulation {
         let pos = self.room.anchor_pos(anchor, &solar);
         self.brain = BrainState::new_at(anchor, pos);
         self.biomech = BiomechState::new();
+        self.pending = PendingCues::default();
         self.idle_user_secs = 0.0;
 
         let refs = StationaryRefs {
             profile: &self.profile,
             visual: &self.visual,
-            room: &self.room,
             physiology: &self.physiology,
             brain: &self.brain,
+            room: &self.room,
             sensory: &self.sensory,
         };
         let meta = StationaryMeta {
             local_hour,
-            solar,
+            solar: &solar,
             days_together: self.days_together,
             vocal_seq: self.vocal_seq,
             foley_seq: self.foley_seq,
+            audio_events: self.audio_events,
+            audio_event_count: self.audio_event_count,
             offline_summary: &self.offline_summary,
         };
         self.snapshot = build_stationary_snapshot(&refs, &mut self.biomech, &mut self.rng, &meta);
     }
 
-    /// Advances the live simulation by `dt_secs` at wall-clock timestamp `now_utc_ms` and refreshes the cached `FrameSnapshot`.
-    pub fn tick(&mut self, dt_secs: f32, now_utc_ms: u64) {
-        self.last_utc_ms = now_utc_ms;
+    /// Steps the live simulation forward by `dt_secs` advancing the internal UTC clock automatically.
+    pub fn step(&mut self, dt_secs: f32) {
         let dt = sanitize_live_dt(dt_secs);
+        let delta_ms = dt_secs_to_ms(dt);
+        let next_utc_ms = self.last_utc_ms.saturating_add(delta_ms);
+        self.tick(dt, next_utc_ms);
+    }
 
-        self.sub_sec_accum += dt;
-        while self.sub_sec_accum >= 1.0 {
-            self.sub_sec_accum -= 1.0;
-            self.total_sim_secs = self.total_sim_secs.saturating_add(1);
+    /// Steps the live simulation forward by `dt_secs` at wall-clock timestamp `now_utc_ms`.
+    pub fn tick(&mut self, dt_secs: f32, now_utc_ms: u64) {
+        let dt = sanitize_live_dt(dt_secs);
+        if now_utc_ms >= self.last_utc_ms {
+            self.last_utc_ms = now_utc_ms;
         }
-        self.days_together = self
-            .days_together
-            .max(days_from_sim_secs(self.total_sim_secs));
-
-        if self.sensory.petting || self.sensory.toy_active || self.sensory.pointer_speed > 0.01 {
-            self.idle_user_secs = 0.0;
-        } else {
-            self.idle_user_secs = (self.idle_user_secs + dt).min(86_400.0);
+        if dt > 0.0 {
+            self.sim_frac_secs += dt;
+            while self.sim_frac_secs >= 1.0 {
+                self.sim_frac_secs -= 1.0;
+                self.total_sim_secs = self.total_sim_secs.saturating_add(1);
+            }
+            self.days_together = self
+                .days_together
+                .max(days_from_sim_secs(self.total_sim_secs));
+            if self.sensory.petting || self.sensory.toy_active || self.sensory.pointer_speed > 0.01
+            {
+                self.idle_user_secs = 0.0;
+            } else {
+                self.idle_user_secs = (self.idle_user_secs + dt).min(3_600.0);
+            }
         }
 
-        let local_hour = self.effective_local_hour(now_utc_ms);
+        let local_hour = self.effective_local_hour(self.last_utc_ms);
         self.step_live_core(dt, local_hour);
     }
 
-    /// Advances offline elapsed time in deterministic 5-minute macro-ticks, enforces the Zero-Guilt floor at 18h+, settles for 60s, and writes an `offline_summary`.
+    /// Fast-forwards the simulation offline by `elapsed_secs`, applying Zero-Guilt beyond 18h and welcome-home beyond 5m.
     pub fn advance_offline_secs(&mut self, elapsed_secs: u64) {
         if elapsed_secs == 0 {
             return;
         }
-        let simulated_secs = elapsed_secs.min(MAX_OFFLINE_CATCHUP_SECS);
-        let zero_guilt = elapsed_secs >= ZERO_GUILT_THRESHOLD_SECS;
-        self.run_offline_catchup(elapsed_secs, simulated_secs, zero_guilt);
+        let now_ms = self
+            .last_utc_ms
+            .saturating_add(elapsed_secs.saturating_mul(MS_PER_SEC));
+        let (clamped_secs, zero_guilt) = safe_offline_delta_secs(self.last_utc_ms, now_ms);
+        self.run_offline_catchup(elapsed_secs, clamped_secs, zero_guilt);
+        if elapsed_secs >= WELCOME_HOME_MIN_ABSENCE_SECS {
+            self.pending.set(CUE_WELCOME_HOME);
+        }
     }
 
-    /// Locks the circadian clock to `hour_0_to_24` when `>= 0.0`, or restores live wall-clock time when `< 0.0`, immediately refreshing the snapshot.
-    pub fn set_clock_hour(&mut self, hour_0_to_24: f32) {
-        if !hour_0_to_24.is_finite() || hour_0_to_24 < 0.0 {
+    /// Overrides the circadian clock hour (`0.0..24.0`), or clears the override when `< 0.0`.
+    pub fn set_clock_hour(&mut self, hour_or_neg1: f32) {
+        self.idle_user_secs = 0.0;
+        if !hour_or_neg1.is_finite() || hour_or_neg1 < 0.0 {
             self.clock_override_hour = None;
         } else {
-            self.clock_override_hour = Some(wrap_hour(hour_0_to_24));
+            self.clock_override_hour = Some(wrap_hour(hour_or_neg1));
         }
         self.refresh_snapshot_lightweight();
     }
 
-    /// Serves a fresh bowl of `kind` and alerts the companion when edible food is offered.
+    /// Serves food of `kind`, refilling the bowl and waking the cat on the next live tick.
     pub fn serve_food(&mut self, kind: FoodKind) {
+        self.idle_user_secs = 0.0;
         self.room.serve_food(kind);
         if kind != FoodKind::None {
-            self.pending.food_just_served = true;
+            self.pending.set(CUE_FOOD_SERVED);
         }
-        self.idle_user_secs = 0.0;
         self.refresh_snapshot_lightweight();
     }
 
-    /// Refills the water station to full capacity and restores fountain flow.
+    /// Refills the water station and enables the quiet fountain pump.
     pub fn refresh_water(&mut self) {
+        self.idle_user_secs = 0.0;
         self.room.refresh_water();
-        self.idle_user_secs = 0.0;
         self.refresh_snapshot_lightweight();
     }
 
-    /// Toggles the water station between separated placement and beside the food mat.
+    /// Toggles water bowl separation from the food mat.
     pub fn toggle_water_placement(&mut self) {
+        self.idle_user_secs = 0.0;
         self.room.toggle_water_placement();
-        self.idle_user_secs = 0.0;
         self.refresh_snapshot_lightweight();
     }
 
-    /// Toggles the food dish between whisker-friendly shallow and deep styles.
+    /// Toggles between whisker-friendly shallow dish and deep bowl.
     pub fn toggle_bowl_style(&mut self) {
+        self.idle_user_secs = 0.0;
         self.room.toggle_bowl_style();
-        self.idle_user_secs = 0.0;
         self.refresh_snapshot_lightweight();
     }
 
-    /// Cycles the table lamp through `Auto`, `ForceOn`, and `ForceOff`.
+    /// Cycles the room lamp between `Auto`, `ForceOn`, and `ForceOff`.
     pub fn toggle_lamp(&mut self) {
+        self.idle_user_secs = 0.0;
         self.room.toggle_lamp();
-        self.idle_user_secs = 0.0;
         self.refresh_snapshot_lightweight();
     }
 
-    /// Sends an affiliative caregiver slow-blink cue to lift trust and invite a warm response.
+    /// Sends a caregiver slow-blink cue, lifting trust/valence and triggering reciprocity.
     pub fn slow_blink(&mut self) {
+        self.idle_user_secs = 0.0;
         self.physiology.apply_slow_blink(&self.profile);
-        self.pending.slow_blink = true;
-        self.idle_user_secs = 0.0;
+        self.pending.set(CUE_SLOW_BLINK);
         self.refresh_snapshot_lightweight();
     }
 
-    /// Applies a gentle coat-brushing stroke to boost affection, gloss, and relaxation.
+    /// Applies a gentle coat brush stroke, smoothing grooming need and boosting coat gloss.
     pub fn brush_stroke(&mut self) {
+        self.idle_user_secs = 0.0;
         self.physiology.apply_brush();
-        self.pending.brush_boost = true;
-        self.idle_user_secs = 0.0;
+        self.pending.set(CUE_BRUSH_BOOST);
         self.refresh_snapshot_lightweight();
     }
 
-    /// Cleans the litter tray back to full tidiness.
+    /// Cleans the litter/tidy corner back to fresh state.
     pub fn tidy_tray(&mut self) {
-        self.room.tidy_tray();
         self.idle_user_secs = 0.0;
+        self.room.tidy_tray();
         self.refresh_snapshot_lightweight();
     }
 
-    /// Updates feather-wand toy activity, normalized coordinates, and movement speed.
-    pub fn set_toy(&mut self, active: bool, x_norm: f32, y_norm: f32, speed: f32) {
+    /// Updates feather-wand toy activity, normalized room coordinates, and velocity.
+    pub fn set_toy(&mut self, active: bool, x: f32, y: f32, speed: f32) {
+        if active {
+            self.idle_user_secs = 0.0;
+        }
         self.sensory.toy_active = active;
-        self.sensory.toy_x = clamp_unit_or_default(x_norm, self.sensory.toy_x);
-        self.sensory.toy_y = clamp_unit_or_default(y_norm, self.sensory.toy_y);
+        self.sensory.toy_x = clamp_unit_or_default(x, self.sensory.toy_x);
+        self.sensory.toy_y = clamp_unit_or_default(y, self.sensory.toy_y);
         self.sensory.toy_speed = sanitize_nonneg(speed);
-        if active || self.sensory.toy_speed > 0.01 {
-            self.idle_user_secs = 0.0;
-        }
         self.refresh_snapshot_lightweight();
     }
 
-    /// Updates pointer position, speed, petting state, and target anatomical `PetZone`.
-    pub fn set_pointer(
-        &mut self,
-        x_norm: f32,
-        y_norm: f32,
-        speed: f32,
-        petting: bool,
-        zone: PetZone,
-    ) {
-        let nx = clamp_unit_or_default(x_norm, self.sensory.pointer_x);
-        let ny = clamp_unit_or_default(y_norm, self.sensory.pointer_y);
-        let spd = sanitize_nonneg(speed);
-        let moved = (nx - self.sensory.pointer_x).abs() > 1.0e-4
-            || (ny - self.sensory.pointer_y).abs() > 1.0e-4;
-        if moved || spd > 0.01 || petting {
+    /// Updates 2D pointer position, speed, petting flag, and hit-tested anatomical zone.
+    pub fn set_pointer(&mut self, x: f32, y: f32, speed: f32, petting: bool, zone: PetZone) {
+        let clamped_x = clamp_unit_or_default(x, self.sensory.pointer_x);
+        let clamped_y = clamp_unit_or_default(y, self.sensory.pointer_y);
+        let clean_speed = sanitize_nonneg(speed);
+        if petting
+            || clean_speed > 0.01
+            || (clamped_x - self.sensory.pointer_x).abs() > 1.0e-4
+            || (clamped_y - self.sensory.pointer_y).abs() > 1.0e-4
+        {
             self.idle_user_secs = 0.0;
         }
-        self.sensory.pointer_x = nx;
-        self.sensory.pointer_y = ny;
-        self.sensory.pointer_speed = spd;
+        self.sensory.pointer_x = clamped_x;
+        self.sensory.pointer_y = clamped_y;
+        self.sensory.pointer_speed = clean_speed;
+        self.sensory.pointer_valid = true;
         self.sensory.petting = petting;
-        self.sensory.pet_zone = zone;
+        self.sensory.pet_zone = if petting { zone } else { PetZone::None };
+        self.sensory.pet_dir_dot = 1.0;
     }
 
-    /// Returns the latest cached `FrameSnapshot`.
+    /// Updates 3D drag-petting zone, stroke speed, fur-grain direction dot (`-1..=1`), and active state.
+    pub fn set_pet_zone(&mut self, zone: PetZone, speed: f32, dir_dot: f32, active: bool) {
+        let clean_speed = sanitize_nonneg(speed);
+        let clean_dot = if dir_dot.is_finite() {
+            dir_dot.clamp(-1.0, 1.0)
+        } else {
+            1.0
+        };
+        if active {
+            self.idle_user_secs = 0.0;
+        }
+        self.sensory.petting = active && zone != PetZone::None;
+        self.sensory.pet_zone = if active { zone } else { PetZone::None };
+        self.sensory.pointer_speed = clean_speed;
+        self.sensory.pet_dir_dot = clean_dot;
+    }
+
+    /// Calls the cat toward normalized room coordinates `(x, y)` with pre-move telegraphing (respects sulk/retreat).
+    pub fn call_to(&mut self, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        self.idle_user_secs = 0.0;
+        self.pending.call_target = Some((x.clamp(0.08, 0.92), y.clamp(0.32, 0.90)));
+        self.refresh_snapshot_lightweight();
+    }
+
+    /// Updates the live 3D world-space pointer coordinates `(x, y, z)` and visibility flag for eye-before-head gaze.
+    pub fn set_pointer_3d(&mut self, x: f32, y: f32, z: f32, visible: bool) {
+        if visible && x.is_finite() && y.is_finite() && z.is_finite() {
+            self.idle_user_secs = 0.0;
+            self.sensory.pointer_3d = Some([x, y, z]);
+            self.sensory.pointer_valid = true;
+            self.sensory.pointer_x = (0.5 + x * 0.35).clamp(0.0, 1.0);
+            self.sensory.pointer_y = (0.68 - (y - 0.24) * 0.45).clamp(0.0, 1.0);
+        } else {
+            self.sensory.pointer_3d = None;
+            if !self.sensory.petting {
+                self.sensory.pointer_valid = false;
+            }
+        }
+    }
+
+    /// Triggers a high-level user-requested action code (`0..=9`), returning `false` for unknown codes.
+    pub fn trigger_action(&mut self, code: u32) -> bool {
+        self.idle_user_secs = 0.0;
+        let local_hour = self.effective_local_hour(self.last_utc_ms);
+        let solar = self.room.compute_solar(local_hour);
+        match code {
+            0 => {
+                let target = self.room.anchor_pos(RoomAnchorId::RoomCenter, &solar);
+                self.brain.request_intention(
+                    IntentionKind::Patrol,
+                    RoomAnchorId::RoomCenter,
+                    target,
+                    &mut self.rng,
+                );
+            }
+            1 => {
+                self.slow_blink();
+                return true;
+            }
+            2 => {
+                self.brush_stroke();
+                return true;
+            }
+            3 => self.brain.trigger_micro_action(ActionClip::GroomFace, 3.5),
+            4 => self
+                .brain
+                .trigger_micro_action(ActionClip::StretchWake, 2.2),
+            5 => {
+                let anchor = if solar.sunbeam_warmth > 0.30 {
+                    RoomAnchorId::SunbeamRug
+                } else {
+                    RoomAnchorId::Armchair
+                };
+                let intent = if anchor == RoomAnchorId::SunbeamRug {
+                    IntentionKind::SunbeamNap
+                } else {
+                    IntentionKind::Sleep
+                };
+                let target = self.room.anchor_pos(anchor, &solar);
+                self.brain
+                    .request_intention(intent, anchor, target, &mut self.rng);
+            }
+            6 => self
+                .brain
+                .trigger_micro_action(ActionClip::CuriosityFreeze, 2.2),
+            7 => {
+                let target = self.room.anchor_pos(RoomAnchorId::RoomCenter, &solar);
+                self.brain.request_intention(
+                    IntentionKind::Zoomies,
+                    RoomAnchorId::RoomCenter,
+                    target,
+                    &mut self.rng,
+                );
+            }
+            8 => {
+                let target = self.room.anchor_pos(RoomAnchorId::ScratchPost, &solar);
+                self.brain.request_intention(
+                    IntentionKind::ScratchPost,
+                    RoomAnchorId::ScratchPost,
+                    target,
+                    &mut self.rng,
+                );
+            }
+            9 => {
+                let target = self.room.anchor_pos(RoomAnchorId::WindowPerch, &solar);
+                self.brain.request_intention(
+                    IntentionKind::WindowWatch,
+                    RoomAnchorId::WindowPerch,
+                    target,
+                    &mut self.rng,
+                );
+            }
+            _ => return false,
+        }
+        self.refresh_snapshot_lightweight();
+        true
+    }
+
+    /// Returns the most recently computed frame snapshot.
     #[must_use]
     pub const fn snapshot(&self) -> &FrameSnapshot {
         &self.snapshot
     }
 
-    /// Serializes the latest cached `FrameSnapshot` to UTF-8 JSON.
+    /// Serializes the current frame snapshot into the WASM wire JSON object.
     #[must_use]
     pub fn snapshot_json(&self) -> String {
         save::snapshot_to_json(&self.snapshot)
     }
 
-    /// Encodes the full persistent companion state into the `CAT0` binary save format.
+    /// Serializes the persistent companion state into a CRC32-protected `CAT0` v2 byte buffer.
     #[must_use]
     pub fn export_save_bytes(&self) -> Vec<u8> {
         let payload = SavePayload {
             breed_id: self.profile.id,
+            adoption_seed: self.adoption_seed,
             rng_seed: self.rng.state(),
             last_utc_ms: self.last_utc_ms,
             tz_offset_min: self.tz_offset_min,
@@ -375,108 +559,85 @@ impl CatSimulation {
             lamp_mode: self.room.lamp_mode,
             tray_tidy: self.room.tray_tidy,
             routine_bins: self.physiology.routine_bins,
+            gut_buffer_kcal: self.physiology.gut_buffer_kcal,
+            wariness: self.physiology.wariness,
+            sulk_timer_s: self.physiology.sulk_timer_s,
         };
-        save::encode_cat0(&payload)
+        encode_cat0(&payload)
     }
 
-    /// Decodes a `CAT0` binary save, restores simulation state, and automatically runs offline catch-up to `now_utc_ms`.
+    /// Restores a companion from `CAT0` bytes (`v1` or `v2`), preserving immutable personality and catching up offline time.
     pub fn import_save_bytes(bytes: &[u8], now_utc_ms: u64) -> Result<Self, SaveError> {
-        let payload = save::decode_cat0(bytes)?;
+        let payload = decode_cat0(bytes)?;
+        let (profile, visual, physiology, room, brain) = restore_components_from_payload(&payload);
         let mut rng = Rng64::new(payload.rng_seed);
-        let mut profile_rng = Rng64::new(payload.rng_seed);
-        let profile = genome::adopt_profile(payload.breed_id, &mut profile_rng);
-        let visual = genome::breed_visual(payload.breed_id);
-
-        let room = RoomState {
-            food_kind: payload.food_kind,
-            food_fill: clamp_unit_or_default(payload.food_fill, 0.0),
-            food_freshness: clamp_unit_or_default(payload.food_freshness, 0.0),
-            bowl_shallow: payload.bowl_shallow,
-            water_fill: clamp_unit_or_default(payload.water_fill, 0.0),
-            water_separated: payload.water_separated,
-            fountain_active: payload.fountain_active,
-            lamp_mode: payload.lamp_mode,
-            tray_tidy: clamp_unit_or_default(payload.tray_tidy, 0.92),
-        };
-        let physiology = PhysiologyState::from_snapshot(
-            &payload.drives,
-            payload.sleep_stage,
-            payload.routine_bins,
-        );
-        let cat_x = clamp_unit_or_default(payload.cat_x, 0.48);
-        let cat_y = clamp_unit_or_default(payload.cat_y, 0.70);
-        let mut brain = BrainState::new_at(payload.anchor, (cat_x, cat_y));
-        brain.posture = payload.posture;
-        brain.intention = payload.intention;
-        brain.ritual_phase = if matches!(
-            payload.intention,
-            IntentionKind::Sleep | IntentionKind::SunbeamNap
-        ) {
-            2
-        } else {
-            1
-        };
         let mut biomech = BiomechState::new();
         let sensory = SensoryInput::default();
+        let local_hour = local_hour_from_utc(payload.last_utc_ms, payload.tz_offset_min);
+        let solar = room.compute_solar(local_hour);
         let days_together = payload
             .days_together
             .max(days_from_sim_secs(payload.total_sim_secs));
+        let audio_events = [AudioEvent::default(); MAX_AUDIO_EVENTS];
 
-        let restore_hour = local_hour_from_utc(payload.last_utc_ms, payload.tz_offset_min);
-        let restore_solar = room.compute_solar(restore_hour);
         let refs = StationaryRefs {
             profile: &profile,
             visual: &visual,
-            room: &room,
             physiology: &physiology,
             brain: &brain,
+            room: &room,
             sensory: &sensory,
         };
         let meta = StationaryMeta {
-            local_hour: restore_hour,
-            solar: restore_solar,
+            local_hour,
+            solar: &solar,
             days_together,
             vocal_seq: 0,
             foley_seq: 0,
+            audio_events,
+            audio_event_count: 0,
             offline_summary: "",
         };
         let snapshot = build_stationary_snapshot(&refs, &mut biomech, &mut rng, &meta);
 
         let mut sim = Self {
+            adoption_seed: payload.adoption_seed,
+            rng,
             profile,
             visual,
-            room,
             physiology,
             brain,
             biomech,
+            room,
             sensory,
-            rng,
+            pending: PendingCues::default(),
             last_utc_ms: payload.last_utc_ms,
             tz_offset_min: payload.tz_offset_min,
-            clock_override_hour: None,
             total_sim_secs: payload.total_sim_secs,
-            sub_sec_accum: 0.0,
+            sim_frac_secs: 0.0,
             days_together,
+            clock_override_hour: None,
             idle_user_secs: 0.0,
             vocal_seq: 0,
             foley_seq: 0,
+            audio_event_seq: 0,
+            audio_events,
+            audio_event_count: 0,
             offline_summary: String::new(),
-            pending: PendingCues::default(),
             snapshot,
         };
 
-        let (clamped_secs, triggered_zero_guilt) =
-            save::safe_offline_delta_secs(payload.last_utc_ms, now_utc_ms);
         let raw_delta_secs = now_utc_ms.saturating_sub(payload.last_utc_ms) / MS_PER_SEC;
-        if clamped_secs > 0 {
-            sim.run_offline_catchup(raw_delta_secs, clamped_secs, triggered_zero_guilt);
-            sim.last_utc_ms = now_utc_ms;
-            sim.refresh_snapshot_lightweight();
-        } else if now_utc_ms > sim.last_utc_ms {
-            sim.last_utc_ms = now_utc_ms;
-            sim.refresh_snapshot_lightweight();
+        let (clamped_secs, zero_guilt) = safe_offline_delta_secs(payload.last_utc_ms, now_utc_ms);
+        if raw_delta_secs > 0 {
+            sim.run_offline_catchup(raw_delta_secs, clamped_secs, zero_guilt);
+            if raw_delta_secs >= WELCOME_HOME_MIN_ABSENCE_SECS {
+                sim.pending.set(CUE_WELCOME_HOME);
+            }
         }
-
+        if now_utc_ms > sim.last_utc_ms {
+            sim.last_utc_ms = now_utc_ms;
+        }
         Ok(sim)
     }
 
@@ -487,15 +648,46 @@ impl CatSimulation {
         }
     }
 
+    fn push_audio_event(&mut self, kind: AudioEventKind, surface: SurfaceKind, intensity: f32) {
+        self.audio_event_seq = self.audio_event_seq.wrapping_add(1).max(1);
+        let pitch_base = match kind {
+            AudioEventKind::Vocal(_) => self.profile.voice_pitch_mul,
+            AudioEventKind::Foley(_) => 1.0,
+        };
+        let jitter = 0.94 + 0.12 * self.rng.next_f32();
+        let pitch_mul = (pitch_base * jitter).clamp(0.70, 1.50);
+        let ev = AudioEvent {
+            seq: self.audio_event_seq,
+            kind,
+            surface,
+            intensity: intensity.clamp(0.05, 1.0),
+            pitch_mul,
+        };
+
+        let count = usize::from(self.audio_event_count);
+        if count < MAX_AUDIO_EVENTS {
+            if let Some(slot) = self.audio_events.get_mut(count) {
+                *slot = ev;
+                self.audio_event_count = self.audio_event_count.saturating_add(1);
+            }
+        } else {
+            self.audio_events.copy_within(1..MAX_AUDIO_EVENTS, 0);
+            if let Some(last) = self.audio_events.last_mut() {
+                *last = ev;
+            }
+        }
+    }
+
     fn step_live_core(&mut self, dt: f32, local_hour: f32) {
         self.room.step(dt);
         let solar = self.room.compute_solar(local_hour);
 
         if self.sensory.petting && self.sensory.pet_zone != PetZone::None && dt > 0.0 {
-            let _ = self.physiology.apply_pet(
+            let _ = self.physiology.apply_pet_directed(
                 dt,
                 self.sensory.pet_zone,
                 self.sensory.pointer_speed,
+                self.sensory.pet_dir_dot,
                 &self.profile,
             );
         }
@@ -504,13 +696,19 @@ impl CatSimulation {
         let brain_out = self.step_brain_live(dt, local_hour, &solar, cues);
         self.apply_live_consumption(&brain_out, local_hour);
 
+        let affiliative_pet = self.sensory.petting
+            && self
+                .physiology
+                .is_affiliative_pet_zone(self.sensory.pet_zone, &self.profile)
+            && self.sensory.pet_dir_dot >= -0.25;
+
         let physio_ctx = PhysioStepCtx {
             dt_secs: dt,
             local_hour,
             is_sleeping: brain_out.is_sleeping,
             is_grooming: brain_out.is_grooming,
             is_playing: brain_out.is_playing,
-            is_social: brain_out.is_social || self.sensory.petting,
+            is_social: brain_out.is_social || affiliative_pet,
             sunbeam_warmth: effective_sunbeam_warmth(brain_out.anchor, solar.sunbeam_warmth),
             water_separated: self.room.water_separated,
             bowl_shallow: self.room.bowl_shallow,
@@ -551,9 +749,13 @@ impl CatSimulation {
             water_pos: self.room.anchor_pos(RoomAnchorId::WaterStation, solar),
             anchor_positions,
             sensory: self.sensory,
-            food_just_served: cues.food_just_served,
-            slow_blink_received: cues.slow_blink,
+            food_just_served: cues.has(CUE_FOOD_SERVED),
+            slow_blink_received: cues.has(CUE_SLOW_BLINK),
             idle_user_secs: self.idle_user_secs,
+            routine_bins: self.physiology.routine_bins,
+            sulk_timer_s: self.physiology.sulk_timer_s,
+            welcome_home_trigger: cues.has(CUE_WELCOME_HOME),
+            call_target: cues.call_target,
         };
         self.brain.step(&brain_input, &self.profile, &mut self.rng)
     }
@@ -603,9 +805,22 @@ impl CatSimulation {
             valence: self.physiology.valence,
             trust: self.physiology.trust,
             hunger: self.physiology.hunger,
+            grooming_need: self.physiology.grooming_need,
+            social_need: self.physiology.social_need,
+            sleep_pressure: self.physiology.sleep_pressure,
+            target_x: brain_out.target_x,
+            target_y: brain_out.target_y,
+            look_target_x: brain_out.look_target_x,
+            look_target_y: brain_out.look_target_y,
+            telegraph_s: brain_out.telegraph_s,
+            move_speed: brain_out.move_speed,
+            action_phase: brain_out.action_phase,
+            vocal_event: brain_out.vocal_event,
+            sulk_timer_s: self.physiology.sulk_timer_s,
+            welcome_home_active: brain_out.welcome_home_active,
             sensory: self.sensory,
-            slow_blink_trigger: cues.slow_blink,
-            brush_boost: cues.brush_boost,
+            slow_blink_trigger: cues.has(CUE_SLOW_BLINK),
+            brush_boost: cues.has(CUE_BRUSH_BOOST),
         };
         self.biomech.step(&biomech_input, &mut self.rng)
     }
@@ -617,11 +832,42 @@ impl CatSimulation {
         brain_out: &BrainOutput,
         biomech_out: BiomechOutput,
     ) {
+        let base_surface = surface_for_position(brain_out.anchor, brain_out.x, brain_out.y);
+        if brain_out.extra_vocal_event != VocalKind::None {
+            self.vocal_seq = self.vocal_seq.saturating_add(1);
+            let intensity = vocal_intensity(
+                brain_out.extra_vocal_event,
+                self.physiology.hunger,
+                self.physiology.arousal,
+            );
+            self.push_audio_event(
+                AudioEventKind::Vocal(brain_out.extra_vocal_event),
+                base_surface,
+                intensity,
+            );
+        }
         if brain_out.vocal_event != VocalKind::None {
             self.vocal_seq = self.vocal_seq.saturating_add(1);
+            let intensity = vocal_intensity(
+                brain_out.vocal_event,
+                self.physiology.hunger,
+                self.physiology.arousal,
+            );
+            self.push_audio_event(
+                AudioEventKind::Vocal(brain_out.vocal_event),
+                base_surface,
+                intensity,
+            );
         }
         if brain_out.foley_event != FoleyKind::None {
             self.foley_seq = self.foley_seq.saturating_add(1);
+            let surface = surface_for_foley(brain_out.foley_event, base_surface);
+            let intensity = foley_intensity(brain_out.foley_event, brain_out.move_speed);
+            self.push_audio_event(
+                AudioEventKind::Foley(brain_out.foley_event),
+                surface,
+                intensity,
+            );
         }
 
         let status_line = BrainState::human_status_line(
@@ -662,6 +908,8 @@ impl CatSimulation {
                 vocal_seq: self.vocal_seq,
                 foley_event: brain_out.foley_event,
                 foley_seq: self.foley_seq,
+                audio_events: self.audio_events,
+                audio_event_count: self.audio_event_count,
             },
             recap: RecapSnapshot {
                 status_line,
@@ -792,44 +1040,14 @@ impl CatSimulation {
         let anchor_pos = self.room.anchor_pos(self.brain.anchor, &final_solar);
         self.brain.x = anchor_pos.0;
         self.brain.y = anchor_pos.1;
+        self.brain.target_x = anchor_pos.0;
+        self.brain.target_y = anchor_pos.1;
+        self.brain.look_target_x = anchor_pos.0;
+        self.brain.look_target_y = anchor_pos.1;
         self.brain.action = ActionClip::None;
         self.pending = PendingCues::default();
 
-        let calm_sensory = SensoryInput {
-            pointer_x: self.sensory.pointer_x,
-            pointer_y: self.sensory.pointer_y,
-            pointer_speed: 0.0,
-            petting: false,
-            pet_zone: PetZone::None,
-            toy_active: false,
-            toy_x: self.sensory.toy_x,
-            toy_y: self.sensory.toy_y,
-            toy_speed: 0.0,
-        };
-
-        let biomech_input = BiomechInput {
-            dt_secs: OFFLINE_SETTLE_DT_SECS,
-            cat_x: self.brain.x,
-            cat_y: self.brain.y,
-            facing_right: self.brain.facing_right,
-            vx: 0.0,
-            vy: 0.0,
-            anchor: self.brain.anchor,
-            posture: self.brain.posture,
-            sleep_stage: self.physiology.sleep_stage,
-            action: self.brain.action,
-            intention: self.brain.intention,
-            overstim_stage: self.physiology.overstim_stage(),
-            ambient_lux: final_solar.ambient_lux,
-            arousal: self.physiology.arousal,
-            valence: self.physiology.valence,
-            trust: self.physiology.trust,
-            hunger: self.physiology.hunger,
-            sensory: calm_sensory,
-            slow_blink_trigger: false,
-            brush_boost: false,
-        };
-
+        let biomech_input = self.build_offline_settle_input(&final_solar);
         let mut last_out = self.biomech.step(&biomech_input, &mut self.rng);
         for _ in 1..OFFLINE_SETTLE_STEPS {
             last_out = self.biomech.step(&biomech_input, &mut self.rng);
@@ -877,6 +1095,8 @@ impl CatSimulation {
                 vocal_seq: self.vocal_seq,
                 foley_event: FoleyKind::None,
                 foley_seq: self.foley_seq,
+                audio_events: self.audio_events,
+                audio_event_count: self.audio_event_count,
             },
             recap: RecapSnapshot {
                 status_line,
@@ -885,6 +1105,58 @@ impl CatSimulation {
             },
         };
         self.idle_user_secs = 0.0;
+    }
+
+    fn build_offline_settle_input(&self, final_solar: &SolarState) -> BiomechInput {
+        let calm_sensory = SensoryInput {
+            pointer_x: self.sensory.pointer_x,
+            pointer_y: self.sensory.pointer_y,
+            pointer_speed: 0.0,
+            pointer_valid: false,
+            pointer_3d: None,
+            petting: false,
+            pet_zone: PetZone::None,
+            pet_dir_dot: 1.0,
+            toy_active: false,
+            toy_x: self.sensory.toy_x,
+            toy_y: self.sensory.toy_y,
+            toy_speed: 0.0,
+        };
+        BiomechInput {
+            dt_secs: OFFLINE_SETTLE_DT_SECS,
+            cat_x: self.brain.x,
+            cat_y: self.brain.y,
+            facing_right: self.brain.facing_right,
+            vx: 0.0,
+            vy: 0.0,
+            anchor: self.brain.anchor,
+            posture: self.brain.posture,
+            sleep_stage: self.physiology.sleep_stage,
+            action: self.brain.action,
+            intention: self.brain.intention,
+            overstim_stage: self.physiology.overstim_stage(),
+            ambient_lux: final_solar.ambient_lux,
+            arousal: self.physiology.arousal,
+            valence: self.physiology.valence,
+            trust: self.physiology.trust,
+            hunger: self.physiology.hunger,
+            grooming_need: self.physiology.grooming_need,
+            social_need: self.physiology.social_need,
+            sleep_pressure: self.physiology.sleep_pressure,
+            target_x: self.brain.target_x,
+            target_y: self.brain.target_y,
+            look_target_x: self.brain.look_target_x,
+            look_target_y: self.brain.look_target_y,
+            telegraph_s: 0.0,
+            move_speed: 0.0,
+            action_phase: 0.0,
+            vocal_event: VocalKind::None,
+            sulk_timer_s: self.physiology.sulk_timer_s,
+            welcome_home_active: false,
+            sensory: calm_sensory,
+            slow_blink_trigger: false,
+            brush_boost: false,
+        }
     }
 
     fn refresh_snapshot_lightweight(&mut self) {
@@ -910,8 +1182,64 @@ impl CatSimulation {
             self.sensory.toy_x,
             self.sensory.toy_y,
         );
+        self.snapshot.cat.target_x = self.brain.target_x;
+        self.snapshot.cat.target_y = self.brain.target_y;
+        self.snapshot.cat.look_target_x = self.brain.look_target_x;
+        self.snapshot.cat.look_target_y = self.brain.look_target_y;
+        self.snapshot.cat.telegraph_s = self.brain.telegraph_s;
+        self.snapshot.cat.sulk_timer_s = self.physiology.sulk_timer_s;
         self.snapshot.recap.warning_cue = String::from(self.physiology.warning_cue());
         self.snapshot.recap.offline_summary = self.offline_summary.clone();
+    }
+}
+
+fn surface_for_position(anchor: RoomAnchorId, x: f32, y: f32) -> SurfaceKind {
+    match anchor {
+        RoomAnchorId::SunbeamRug => SurfaceKind::WovenRug,
+        RoomAnchorId::Armchair => SurfaceKind::Cloth,
+        RoomAnchorId::CardboardBox => SurfaceKind::Cardboard,
+        RoomAnchorId::ScratchPost => SurfaceKind::Sisal,
+        RoomAnchorId::FoodMat | RoomAnchorId::WaterStation => SurfaceKind::Ceramic,
+        _ => {
+            if (x - 0.50).hypot(y - 0.68) <= 0.22 {
+                SurfaceKind::WovenRug
+            } else {
+                SurfaceKind::Wood
+            }
+        }
+    }
+}
+
+const fn surface_for_foley(foley: FoleyKind, fallback: SurfaceKind) -> SurfaceKind {
+    match foley {
+        FoleyKind::KibbleCrunch | FoleyKind::WetLick | FoleyKind::WaterLap => SurfaceKind::Ceramic,
+        FoleyKind::ScratchSisal => SurfaceKind::Sisal,
+        FoleyKind::GroomLick => SurfaceKind::Cloth,
+        FoleyKind::PawStep | FoleyKind::None => fallback,
+    }
+}
+
+fn vocal_intensity(vocal: VocalKind, hunger: f32, arousal: f32) -> f32 {
+    match vocal {
+        VocalKind::None => 0.0,
+        VocalKind::MeowDemand => (0.68 + 0.30 * hunger.clamp(0.0, 1.0)).clamp(0.55, 1.0),
+        VocalKind::HissSoft => (0.62 + 0.32 * arousal.clamp(0.0, 1.0)).clamp(0.50, 1.0),
+        VocalKind::TrillGreet => 0.72,
+        VocalKind::BirdChatter => 0.65,
+        VocalKind::YawnSqueak => 0.48,
+        VocalKind::MeowSoft => 0.55,
+    }
+}
+
+fn foley_intensity(foley: FoleyKind, move_speed: f32) -> f32 {
+    match foley {
+        FoleyKind::None => 0.0,
+        FoleyKind::PawStep => (0.24 + move_speed * 1.65).clamp(0.20, 1.0),
+        FoleyKind::ScratchSisal => 0.74,
+        FoleyKind::KibbleCrunch => 0.70,
+        FoleyKind::WaterLap => 0.56,
+        FoleyKind::WetLick => 0.52,
+        FoleyKind::GroomLick => 0.42,
     }
 }
 
@@ -980,6 +1308,19 @@ fn build_stationary_snapshot(
         valence: refs.physiology.valence,
         trust: refs.physiology.trust,
         hunger: refs.physiology.hunger,
+        grooming_need: refs.physiology.grooming_need,
+        social_need: refs.physiology.social_need,
+        sleep_pressure: refs.physiology.sleep_pressure,
+        target_x: refs.brain.target_x,
+        target_y: refs.brain.target_y,
+        look_target_x: refs.brain.look_target_x,
+        look_target_y: refs.brain.look_target_y,
+        telegraph_s: refs.brain.telegraph_s,
+        move_speed: 0.0,
+        action_phase: 0.0,
+        vocal_event: VocalKind::None,
+        sulk_timer_s: refs.physiology.sulk_timer_s,
+        welcome_home_active: refs.brain.welcome_home_secs > 0.0,
         sensory: *refs.sensory,
         slow_blink_trigger: false,
         brush_boost: false,
@@ -1027,6 +1368,8 @@ fn build_stationary_snapshot(
             vocal_seq: meta.vocal_seq,
             foley_event: FoleyKind::None,
             foley_seq: meta.foley_seq,
+            audio_events: meta.audio_events,
+            audio_event_count: meta.audio_event_count,
         },
         recap: RecapSnapshot {
             status_line,
@@ -1034,6 +1377,84 @@ fn build_stationary_snapshot(
             warning_cue: String::from(refs.physiology.warning_cue()),
         },
     }
+}
+
+fn restore_components_from_payload(
+    payload: &SavePayload,
+) -> (
+    BreedBehaviorProfile,
+    CatVisualGenome,
+    PhysiologyState,
+    RoomState,
+    BrainState,
+) {
+    let mut adopt_rng = Rng64::new(payload.adoption_seed);
+    let profile = genome::adopt_profile(payload.breed_id, &mut adopt_rng);
+    let visual = genome::breed_visual(payload.breed_id);
+    let mut physiology =
+        PhysiologyState::from_snapshot(&payload.drives, payload.sleep_stage, payload.routine_bins);
+    physiology.gut_buffer_kcal = if payload.gut_buffer_kcal.is_finite() {
+        payload.gut_buffer_kcal.clamp(0.0, 320.0)
+    } else {
+        0.0
+    };
+    physiology.wariness = if payload.wariness.is_finite() {
+        payload.wariness.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    physiology.sulk_timer_s = if payload.sulk_timer_s.is_finite() {
+        payload.sulk_timer_s.clamp(0.0, 180.0)
+    } else {
+        0.0
+    };
+
+    let room = RoomState {
+        food_kind: payload.food_kind,
+        food_fill: clamp_unit_or_default(payload.food_fill, 0.0),
+        food_freshness: clamp_unit_or_default(payload.food_freshness, 0.0),
+        bowl_shallow: payload.bowl_shallow,
+        water_fill: clamp_unit_or_default(payload.water_fill, 0.8),
+        water_separated: payload.water_separated,
+        fountain_active: payload.fountain_active,
+        lamp_mode: payload.lamp_mode,
+        tray_tidy: clamp_unit_or_default(payload.tray_tidy, 0.9),
+    };
+
+    let mut brain = BrainState::new_at(
+        payload.anchor,
+        (
+            clamp_unit_or_default(payload.cat_x, 0.50),
+            clamp_unit_or_default(payload.cat_y, 0.68),
+        ),
+    );
+    brain.posture = payload.posture;
+    brain.intention = payload.intention;
+    brain.ritual_phase = if matches!(
+        payload.intention,
+        IntentionKind::Sleep | IntentionKind::SunbeamNap
+    ) {
+        2
+    } else {
+        1
+    };
+
+    (profile, visual, physiology, room, brain)
+}
+
+fn dt_secs_to_ms(dt_secs: f32) -> u64 {
+    let target = (dt_secs * 1_000.0).clamp(0.0, 250.0);
+    let mut lo = 0_u16;
+    let mut hi = 250_u16;
+    while lo < hi {
+        let mid = u16::midpoint(lo, hi);
+        if f32::from(mid) + 0.5 <= target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    u64::from(lo)
 }
 
 fn initial_anchor(solar: &SolarState) -> RoomAnchorId {
@@ -1099,9 +1520,11 @@ fn wrap_hour(local_hour: f32) -> f32 {
 }
 
 fn local_hour_from_utc(now_utc_ms: u64, tz_offset_min: i16) -> f32 {
-    let utc_ms_in_day = i64::try_from(now_utc_ms % MS_PER_DAY_U64).unwrap_or_default();
-    let offset_ms = i64::from(tz_offset_min).saturating_mul(MS_PER_MIN_I64);
-    let local_ms_in_day = (utc_ms_in_day + offset_ms).rem_euclid(MS_PER_DAY_I64);
+    const MS_PER_DAY_I32: i32 = 86_400_000;
+    let utc_ms_in_day = i32::try_from(now_utc_ms % MS_PER_DAY_U64).unwrap_or_default();
+    let clamped_tz = i32::from(tz_offset_min).clamp(-840, 840);
+    let offset_ms = clamped_tz * MS_PER_MIN_I32;
+    let local_ms_in_day = (utc_ms_in_day + offset_ms).rem_euclid(MS_PER_DAY_I32);
     let local_secs_in_day = u32::try_from(local_ms_in_day / 1_000).unwrap_or_default();
     let local_rem_ms = u16::try_from(local_ms_in_day % 1_000).unwrap_or_default();
     let hours_u16 = u16::try_from(local_secs_in_day / 3_600).unwrap_or_default();
@@ -1325,6 +1748,10 @@ mod tests {
             prev_foley_seq > 0,
             "live walking and eating should emit sequenced foley events"
         );
+        assert!(
+            !sim.snapshot().audio.active_audio_events().is_empty(),
+            "8-slot audio_events ring buffer must retain emitted events"
+        );
     }
 
     #[test]
@@ -1345,6 +1772,120 @@ mod tests {
         assert!(
             !sim.snapshot().recap.warning_cue.is_empty(),
             "overstimulation should surface a non-empty warning cue"
+        );
+    }
+
+    #[test]
+    fn personality_never_rerolls_across_save_reload_and_welcome_home_triggers_after_absence() {
+        let mut sim = CatSimulation::new(BreedArchetypeId::Ragdoll, BASE_UTC_MS, 0, 123_456);
+        let original_profile = sim.behavior_profile();
+
+        for _ in 0..120 {
+            sim.step(0.1);
+        }
+        let saved = sim.export_save_bytes();
+        let mut reloaded =
+            CatSimulation::import_save_bytes(&saved, BASE_UTC_MS + 600_000).expect("reload save");
+        let reloaded_profile = reloaded.behavior_profile();
+
+        assert_eq!(
+            original_profile.neuroticism.to_bits(),
+            reloaded_profile.neuroticism.to_bits()
+        );
+        assert_eq!(
+            original_profile.extraversion.to_bits(),
+            reloaded_profile.extraversion.to_bits()
+        );
+        assert_eq!(
+            original_profile.agreeableness.to_bits(),
+            reloaded_profile.agreeableness.to_bits()
+        );
+
+        reloaded.step(0.1);
+        assert!(
+            reloaded.snapshot().cat.welcome_home_active,
+            "absence > 5 min must trigger live welcome_home reunion"
+        );
+    }
+
+    #[test]
+    fn aversive_belly_petting_does_not_satisfy_social_need_and_v4_controls_work() {
+        let mut sim = CatSimulation::new(BreedArchetypeId::SilverChinchilla, BASE_UTC_MS, 0, 777);
+        sim.set_clock_hour(14.0);
+        let social_start = sim.snapshot().drives.social_need;
+
+        sim.set_pet_zone(PetZone::Belly, 0.50, -0.8, true);
+        for _ in 0..30 {
+            sim.step(0.1);
+        }
+        assert!(
+            sim.snapshot().drives.social_need >= social_start - 1.0e-4,
+            "aversive low-trust belly petting must not drop social_need"
+        );
+        sim.set_pet_zone(PetZone::None, 0.0, 1.0, false);
+
+        sim.set_pointer_3d(0.45, 0.35, 0.80, true);
+        sim.step(0.1);
+        assert!(sim.snapshot().cat.eye_yaw.is_finite());
+
+        assert!(sim.trigger_action(6));
+        assert!(!sim.trigger_action(99));
+        sim.call_to(0.75, 0.72);
+        sim.step(0.1);
+        assert!(sim.snapshot().cat.target_x.is_finite());
+    }
+
+    #[test]
+    fn live_multi_hour_session_avoids_sunbeam_scratch_and_night_window_loops() {
+        use std::collections::BTreeSet;
+
+        let mut sim =
+            CatSimulation::new(BreedArchetypeId::OrangeMackerelTabby, BASE_UTC_MS, 0, 2026);
+        sim.set_clock_hour(13.0);
+        sim.serve_food(FoodKind::DryKibble);
+
+        let mut seen = BTreeSet::new();
+        let mut sunbeam_entries = 0_u32;
+        let mut scratch_entries = 0_u32;
+        let mut prev_intent = sim.snapshot().cat.intention;
+        for _ in 0..7_200 {
+            sim.step(0.25);
+            let cur = sim.snapshot().cat.intention;
+            seen.insert(cur);
+            if cur != prev_intent {
+                if cur == IntentionKind::SunbeamNap {
+                    sunbeam_entries += 1;
+                }
+                if cur == IntentionKind::ScratchPost {
+                    scratch_entries += 1;
+                }
+                prev_intent = cur;
+            }
+        }
+        assert!(
+            sunbeam_entries <= 6,
+            "30-min sunny live session must not loop SunbeamNap, got {sunbeam_entries}"
+        );
+        assert!(
+            scratch_entries <= 6,
+            "30-min live session must not spam ScratchPost, got {scratch_entries}"
+        );
+        assert!(
+            seen.len() >= 3,
+            "30-min live session should exhibit diverse intentions, saw {seen:?}"
+        );
+
+        sim.set_clock_hour(23.5);
+        let mut night_window_ticks = 0_u32;
+        for _ in 0..1_200 {
+            sim.step(0.25);
+            if sim.snapshot().cat.intention == IntentionKind::WindowWatch {
+                night_window_ticks += 1;
+            }
+        }
+        assert!(
+            night_window_ticks < 600,
+            "night WindowWatch must not trap cat at 23:30, ticks={night_window_ticks}"
         );
     }
 }
