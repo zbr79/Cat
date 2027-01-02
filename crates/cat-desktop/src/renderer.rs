@@ -1930,11 +1930,16 @@ fn upload_all_textures(
         }
     } else {
         for (idx, spec) in BREED_SPECS.iter().enumerate() {
-            let img = load_texture_in_dir(tex_dir, spec.coat_file)?;
-            coat_views.insert(
-                idx,
-                upload_rgba_texture(device, queue, spec.id, &img, true)?,
-            );
+            match load_texture_in_dir(tex_dir, spec.coat_file) {
+                Ok(img) => {
+                    coat_views.insert(
+                        idx,
+                        upload_rgba_texture(device, queue, spec.id, &img, true)?,
+                    );
+                }
+                Err(err) if idx == 0 => return Err(err),
+                Err(_) => {}
+            }
         }
         iris_names.extend_from_slice(&[
             "iris_blue.png",
