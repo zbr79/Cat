@@ -460,28 +460,28 @@ def sample_ragdoll_sapphire_anchors():
     raw_mid = qmean(0.35, 0.65)
     raw_inner = qmean(0.76, 0.94)
 
-    # Match the clear luminous sky-sapphire eyes of ragdoll_front_orthographic_4k (bright ice-sky crescent!)
-    t_inner = np.array([0.675, 0.815, 0.915], dtype=np.float32)
-    t_mid = np.array([0.435, 0.625, 0.795], dtype=np.float32)
-    t_outer = np.array([0.255, 0.415, 0.585], dtype=np.float32)
+    # Match the calm deep ocean-slate sapphire eyes of ragdoll_front_orthographic_4k (photo avg RGB ~106,123,139!)
+    t_inner = np.array([0.460, 0.620, 0.760], dtype=np.float32)
+    t_mid = np.array([0.275, 0.455, 0.635], dtype=np.float32)
+    t_outer = np.array([0.145, 0.275, 0.425], dtype=np.float32)
 
-    def gentle_anchor(raw_c, target_c, photo_w=0.16):
+    def gentle_anchor(raw_c, target_c, photo_w=0.20):
         l_raw = float(0.299 * raw_c[0] + 0.587 * raw_c[1] + 0.114 * raw_c[2])
         l_tgt = float(0.299 * target_c[0] + 0.587 * target_c[1] + 0.114 * target_c[2])
-        raw_matched = np.clip(raw_c * (l_tgt / max(l_raw, 1e-4)), 0.02, 0.97)
+        raw_matched = np.clip(raw_c * (l_tgt / max(l_raw, 1e-4)), 0.02, 0.92)
         out = target_c * (1.0 - photo_w) + raw_matched * photo_w
-        return np.clip(out, 0.02, 0.97).astype(np.float32)
+        return np.clip(out, 0.02, 0.92).astype(np.float32)
 
-    c_inner = gentle_anchor(raw_inner, t_inner, photo_w=0.16)
-    c_mid = gentle_anchor(raw_mid, t_mid, photo_w=0.16)
-    c_outer = gentle_anchor(raw_outer, t_outer, photo_w=0.14)
-    c_hi = np.clip(c_inner * 1.07 + np.array([0.04, 0.04, 0.03], dtype=np.float32), 0.0, 0.95).astype(np.float32)
-    c_mist = np.array([0.74, 0.85, 0.93], dtype=np.float32)
-    c_limbus = np.array([0.075, 0.125, 0.210], dtype=np.float32)
+    c_inner = gentle_anchor(raw_inner, t_inner, photo_w=0.20)
+    c_mid = gentle_anchor(raw_mid, t_mid, photo_w=0.20)
+    c_outer = gentle_anchor(raw_outer, t_outer, photo_w=0.18)
+    c_hi = np.clip(c_inner * 1.06 + np.array([0.02, 0.03, 0.03], dtype=np.float32), 0.0, 0.86).astype(np.float32)
+    c_mist = np.array([0.52, 0.66, 0.79], dtype=np.float32)
+    c_limbus = np.array([0.042, 0.078, 0.138], dtype=np.float32)
 
     print(
         f"  Sampled Ragdoll photo iris ({n} px): raw_mid={np.round(raw_mid, 3)} -> "
-        f"luminous sky-sapphire inner={np.round(c_inner, 3)}, mid={np.round(c_mid, 3)}, "
+        f"calm ocean-sapphire inner={np.round(c_inner, 3)}, mid={np.round(c_mid, 3)}, "
         f"outer={np.round(c_outer, 3)}, limbus={np.round(c_limbus, 3)}",
         flush=True,
     )
@@ -606,9 +606,9 @@ def make_sapphire_iris_1k():
     mid_mean = mid_rgb.mean(axis=0)
     lim_rgb = col[(r > 0.91) & (r < 0.96)]
     lim_mean = lim_rgb.mean(axis=0)
-    assert center_lum > 0.60, f"iris_blue center too dark: {center_lum:.3f}"
-    assert 0.20 <= (mid_mean[2] - mid_mean[0]) <= 0.42, f"iris_blue mid saturation out of range: {mid_mean}"
-    assert 0.35 <= mid_mean[0] <= 0.54 and 0.52 <= mid_mean[1] <= 0.72 and 0.68 <= mid_mean[2] <= 0.88, f"iris_blue mid off target: {mid_mean}"
+    assert center_lum > 0.38, f"iris_blue center too dark: {center_lum:.3f}"
+    assert 0.14 <= (mid_mean[2] - mid_mean[0]) <= 0.42, f"iris_blue mid saturation out of range: {mid_mean}"
+    assert 0.16 <= mid_mean[0] <= 0.42 and 0.32 <= mid_mean[1] <= 0.58 and 0.46 <= mid_mean[2] <= 0.76, f"iris_blue mid off target: {mid_mean}"
 
     iris_out = os.path.join(TEX_DIR, "iris_blue.png")
     save_png(col, iris_out, colorspace="sRGB", alpha=False)
@@ -999,30 +999,30 @@ def build_v5_dense_fur_cards():
         draw_in = sample_from_face_pool(in_ear_idxs, w_in)
         sh_ear = SpatialHash(0.0026)
 
-        target_in = 45
+        target_in = 52
         attempts = 0
         placed_in = 0
-        while placed_in < target_in and attempts < 5000:
+        while placed_in < target_in and attempts < 6000:
             attempts += 1
             loc, nrm, cuv, fi, bary = draw_in()
-            min_d = 0.0026 if attempts < 2200 else 0.0014
+            min_d = 0.0024 if attempts < 3000 else 0.0012
             if not sh_ear.can_place(loc, min_d):
                 continue
             hf = float((loc - eb).dot(ear_up) / ear_len)
             flow = (
-                mathutils.Vector((side * (0.94 + 0.04 * hf), -0.20, 0.08 + 0.06 * hf))
+                mathutils.Vector((side * (0.94 + 0.04 * hf), -0.22, 0.08 + 0.06 * hf))
                 + ear_up * 0.04
             ).normalized()
-            c_len = float(rng_fc.uniform(0.0065, 0.0105)) * (1.05 - 0.35 * hf)
-            c_wid = float(rng_fc.uniform(0.0018, 0.0030))
+            c_len = float(rng_fc.uniform(0.0065, 0.0105)) * (1.04 - 0.34 * hf)
+            c_wid = float(rng_fc.uniform(0.0016, 0.0026))
 
             def check_ear_front(pl, pm, pr, vf):
                 h_tip = float((pm - eb).dot(ear_up) / ear_len)
                 return (
-                    pm.y <= loc.y + 0.0014
-                    and pl.y <= loc.y + 0.0020
-                    and pr.y <= loc.y + 0.0020
-                    and pm.y >= loc.y - 0.0045
+                    pm.y <= loc.y + 0.0016
+                    and pl.y <= loc.y + 0.0022
+                    and pr.y <= loc.y + 0.0022
+                    and pm.y >= loc.y - 0.0050
                     and h_tip <= 0.68
                     and abs(pm.x) <= abs(et.x) - 0.004
                     and abs(pm.x) >= abs(eb.x) - 0.008
@@ -1055,10 +1055,8 @@ def build_v5_dense_fur_cards():
                 ear_count += 1
 
     # ------------------------------------------------------------------
-    # ZONE 2: SOFT ROUNDED CHEEK CONTOUR HALO — (0,1,0), subzone=1 (~400 cards = 200/side)
-    #   CONTOUR-HUGGING soft Ragdoll cheek feathers (11..18mm — NOT 38mm spiky bat-wings!)
-    #   Sweeping smoothly DOWNWARD & BACKWARD around the rounded 153mm plush cheeks
-    #   so the front silhouette matches ragdoll_front_orthographic_4k 1-on-1!
+    # ZONE 2: LUSH FEATHERY CHEEK RUFF HALO — (0,1,0), subzone=1 (~680 cards = 340/side)
+    #   Contour-hugging silky Ragdoll cheek halo (14..22mm) flowing seamlessly into the snowy pear ruff!
     # ------------------------------------------------------------------
     cheek_count = 0
     el_np = np.array(eye_l[:], dtype=np.float32)
@@ -1073,24 +1071,24 @@ def build_v5_dense_fur_cards():
             (tri_c[:, 0] * side > 0.039)
             & (tri_c[:, 2] > nose.z - 0.0155)
             & (tri_c[:, 2] < ear_l_base.z - 0.002)
-            & (tri_c[:, 1] < -0.138)
-            & (tri_c[:, 1] > eye_mid.y - 0.008)
+            & (tri_c[:, 1] < -0.132)
+            & (tri_c[:, 1] > eye_mid.y - 0.010)
             & (d_el_tri > 0.029)
             & (d_er_tri > 0.029)
             & (d_ns_tri > 0.045)
             & (tri_nrm[:, 2] < 0.68)
-            & (tri_nrm[:, 0] * side > 0.14)
+            & (tri_nrm[:, 0] * side > 0.12)
         )
         cheek_idxs = np.nonzero(cheek_mask)[0]
-        z_rel = (tri_c[cheek_idxs, 2] - (nose.z + 0.002)) / 0.036
-        w_ch = np.exp(-0.55 * z_rel * z_rel) * (0.65 + 0.75 * smoothstep(0.044, 0.072, np.abs(tri_c[cheek_idxs, 0])))
+        z_rel = (tri_c[cheek_idxs, 2] - (nose.z + 0.001)) / 0.038
+        w_ch = np.exp(-0.50 * z_rel * z_rel) * (0.65 + 0.85 * smoothstep(0.044, 0.080, np.abs(tri_c[cheek_idxs, 0])))
         draw_cheek = sample_from_face_pool(cheek_idxs, w_ch)
-        sh_cheek = SpatialHash(0.0040)
+        sh_cheek = SpatialHash(0.0030)
 
-        target_side = 200
+        target_side = 320
         attempts = 0
         placed = 0
-        while placed < target_side and attempts < 14000:
+        while placed < target_side and attempts < 24000:
             attempts += 1
             loc, nrm, cuv, fi, bary = draw_cheek()
             if (
@@ -1101,27 +1099,26 @@ def build_v5_dense_fur_cards():
                 or (loc - nose).length <= 0.0450
             ):
                 continue
-            min_d = 0.0042 if attempts < 5500 else (0.0028 if attempts < 10500 else 0.0016)
+            min_d = 0.0030 if attempts < 9000 else (0.0020 if attempts < 18000 else 0.0012)
             if not sh_cheek.can_place(loc, min_d):
                 continue
 
             hf = float(np.clip((loc.z - (nose.z - 0.016)) / max(ear_l_base.z - (nose.z - 0.016), 0.04), 0.0, 1.0))
             upper_taper = float(smoothstep(0.55, 1.00, hf))
-            # Hug the rounded Ragdoll cheek curve DOWN & BACK (gentle outward halo — ZERO horizontal spiky wings!)
-            out_x = side * (0.34 - 0.14 * hf)
-            back_y = 0.58 + 0.22 * hf
-            drop_z = -0.74 * (1.0 - 0.40 * hf)
+            out_x = side * (0.28 - 0.11 * hf)
+            back_y = 0.58 + 0.18 * hf
+            drop_z = -0.75 * (1.0 - 0.30 * hf)
             flow = mathutils.Vector((
-                out_x + float(rng_fc.uniform(-0.06, 0.06)),
-                back_y + float(rng_fc.uniform(-0.06, 0.06)),
+                out_x + float(rng_fc.uniform(-0.07, 0.07)),
+                back_y + float(rng_fc.uniform(-0.07, 0.07)),
                 drop_z + float(rng_fc.uniform(-0.06, 0.05)),
             )).normalized()
 
-            c_len = float(np.clip(rng_fc.uniform(0.011, 0.018) * (1.04 - 0.28 * upper_taper), 0.010, 0.018))
-            c_wid = float(np.clip(rng_fc.uniform(0.0075, 0.0125) * (1.02 - 0.18 * hf), 0.007, 0.0125))
-            c_arch = float(np.clip(rng_fc.uniform(0.0012, 0.0022) * (1.0 - 0.25 * upper_taper), 0.0010, 0.0022))
-            c_lift = float(np.clip(rng_fc.uniform(0.0012, 0.0024) * (1.0 - 0.25 * upper_taper), 0.0010, 0.0024))
-            col_c = 0 if rng_fc.random() < 0.60 else 3
+            c_len = float(np.clip(rng_fc.uniform(0.013, 0.020) * (1.02 - 0.24 * upper_taper), 0.011, 0.020))
+            c_wid = float(np.clip(rng_fc.uniform(0.0080, 0.0128) * (1.02 - 0.16 * hf), 0.0070, 0.0128))
+            c_arch = float(np.clip(rng_fc.uniform(0.0013, 0.0024) * (1.0 - 0.22 * upper_taper), 0.0010, 0.0024))
+            c_lift = float(np.clip(rng_fc.uniform(0.0014, 0.0026) * (1.0 - 0.22 * upper_taper), 0.0010, 0.0026))
+            col_c = 0 if rng_fc.random() < 0.55 else 3
 
             def check_cheek_clear(pl, pm, pr, vf):
                 for pt in (pl, pm, pr):
@@ -1150,11 +1147,11 @@ def build_v5_dense_fur_cards():
                 atlas_col=col_c,
                 root_offset_n=-0.0006,
                 lift_tip=c_lift,
-                s_wave=0.0010,
+                s_wave=0.0012,
                 cup_fac=0.10,
-                tangent_hug=0.80 + 0.08 * upper_taper,
-                roll_max=0.20,
-                gravity_drop=0.0016,
+                tangent_hug=0.80 + 0.06 * upper_taper,
+                roll_max=0.22,
+                gravity_drop=0.0019,
                 check_fn=check_cheek_clear,
             )
             if ok:
@@ -1163,63 +1160,67 @@ def build_v5_dense_fur_cards():
                 cheek_count += 1
 
     # ------------------------------------------------------------------
-    # ZONE 3A: SOFT SNOWY RAGDOLL CHEST BIB & FORELEG BLEND — (0,0,1), subzone=2 (~680 cards)
-    #   Soft contour-hugging feathery snowy mane (14..23mm) tapering smoothly down
-    #   into the thick plush snowy forelegs (9..14mm) — ZERO jagged lampshade hem!
+    # ZONE 3A: BILLOWING BELL-SHAPED SNOWY RAGDOLL CHEST MANE & SEAMLESS SHOULDER BLEND (~1520 cards)
+    #   Tapered under cheeks -> fans smoothly outward into wide lower snowy ruff (ZERO shoulder line!)
     # ------------------------------------------------------------------
     chest_mane_count = 0
     chest_z_hi = nose.z - 0.0220
     chest_mask = (
-        (tri_c[:, 1] < -0.032)
-        & (tri_c[:, 2] >= 0.095)
+        (tri_c[:, 1] < 0.020)
+        & (tri_c[:, 2] >= 0.088)
         & (tri_c[:, 2] <= chest_z_hi)
-        & (tri_nrm[:, 1] < 0.25)
+        & (tri_nrm[:, 1] < 0.40)
         & ~((tri_c[:, 1] < -0.205) & (tri_c[:, 2] > 0.278))
     )
     chest_idxs = np.nonzero(chest_mask)[0]
-    u_cz = (tri_c[chest_idxs, 2] - 0.215) / 0.082
+    u_cz = (tri_c[chest_idxs, 2] - 0.185) / 0.088
     w_chest = (
-        (0.42 + 0.95 * np.exp(-0.90 * u_cz * u_cz))
-        * (0.65 + 0.55 * smoothstep(0.20, -0.65, tri_nrm[chest_idxs, 1]))
+        (0.45 + 1.10 * np.exp(-0.85 * u_cz * u_cz))
+        * (0.65 + 0.60 * smoothstep(0.25, -0.65, tri_nrm[chest_idxs, 1]))
     )
     draw_chest = sample_from_face_pool(chest_idxs, w_chest)
-    sh_chest = SpatialHash(0.0048)
+    sh_chest = SpatialHash(0.0034)
 
-    target_chest = 680
+    target_chest = 1520
     attempts = 0
-    while chest_mane_count < target_chest and attempts < 24000:
+    while chest_mane_count < target_chest and attempts < 48000:
         attempts += 1
         loc, nrm, cuv, fi, bary = draw_chest()
-        if loc.y >= -0.032 or loc.z < 0.095 or loc.z > chest_z_hi:
+        if loc.y >= 0.020 or loc.z < 0.088 or loc.z > chest_z_hi:
             continue
         if loc.y < -0.205 and loc.z > 0.278:
             continue
-        min_d = 0.0048 if attempts < 10000 else (0.0032 if attempts < 18000 else 0.0018)
+        min_d = 0.0034 if attempts < 16000 else (0.0022 if attempts < 36000 else 0.0012)
         if not sh_chest.can_place(loc, min_d):
             continue
 
-        uz = (loc.z - 0.220) / 0.075
-        bib_full = math.exp(-1.05 * uz * uz)
-        # Smooth downward taper as chest flows into upper plush forelegs (eliminates abrupt lampshade cutoff!)
-        lo_taper = float(smoothstep(0.095, 0.175, loc.z))
-        is_front_bib = nrm.y < -0.18
-        side_flare = float(np.clip(loc.x * 3.2, -0.34, 0.34)) * (0.45 + 0.55 * lo_taper)
-        fwd_billow = (-0.12 - 0.08 * bib_full) if is_front_bib else 0.20
+        uz = (loc.z - 0.195) / 0.085
+        bib_full = math.exp(-0.90 * uz * uz)
+        lo_taper = float(smoothstep(0.088, 0.158, loc.z))
+        # Smooth continuous shoulder transition from front chest bib (-Y) into side flanks (+Y)!
+        t_sh = float(smoothstep(-0.130, 0.015, loc.y))
+        # Stronger outward bell flare at lower chest (z < 0.22), gentle taper up near jaw!
+        bell_flare = float(1.0 - smoothstep(0.145, 0.268, loc.z))
+        is_front_bib = nrm.y < -0.15
+        side_flare = float(np.clip(loc.x * (2.8 + 2.8 * bell_flare), -0.52, 0.52)) * (0.40 + 0.60 * lo_taper) * (1.0 - 0.35 * t_sh)
+        fwd_bib = (-0.22 - 0.14 * bib_full) if is_front_bib else 0.18
+        y_flow = fwd_bib * (1.0 - t_sh) + 0.68 * t_sh
+        z_flow = -0.94 * (1.0 - t_sh) + (-0.68) * t_sh
         flow = mathutils.Vector((
-            side_flare + float(rng_fc.uniform(-0.08, 0.08)),
-            fwd_billow + float(rng_fc.uniform(-0.06, 0.06)),
-            -0.94 + float(rng_fc.uniform(-0.05, 0.05)),
+            side_flare + float(rng_fc.uniform(-0.09, 0.09)),
+            y_flow + float(rng_fc.uniform(-0.08, 0.08)),
+            z_flow + float(rng_fc.uniform(-0.06, 0.06)),
         )).normalized()
 
-        len_base = rng_fc.uniform(0.015, 0.024) * (0.82 + 0.18 * bib_full)
-        c_len = float(np.clip(len_base * (0.58 + 0.42 * lo_taper), 0.0095, 0.024))
-        c_wid = float(np.clip(rng_fc.uniform(0.009, 0.0145) * (0.72 + 0.28 * lo_taper), 0.0068, 0.0145))
-        c_arch = float(np.clip(rng_fc.uniform(0.0016, 0.0028) * (0.55 + 0.45 * lo_taper), 0.0009, 0.0028))
-        c_lift = float(np.clip(rng_fc.uniform(0.0014, 0.0028) * (0.55 + 0.45 * lo_taper), 0.0008, 0.0028))
+        len_base = rng_fc.uniform(0.018, 0.032) * (0.82 + 0.24 * bib_full + 0.14 * bell_flare)
+        c_len = float(np.clip(len_base * (0.60 + 0.40 * lo_taper), 0.012, 0.033))
+        c_wid = float(np.clip(rng_fc.uniform(0.0095, 0.0158) * (0.72 + 0.28 * lo_taper), 0.0075, 0.0158))
+        c_arch = float(np.clip(rng_fc.uniform(0.0020, 0.0038) * (0.55 + 0.45 * lo_taper), 0.0012, 0.0038))
+        c_lift = float(np.clip(rng_fc.uniform(0.0020, 0.0044) * (0.55 + 0.45 * lo_taper), 0.0012, 0.0044))
         col_r = 3 if rng_fc.random() < 0.78 else 0
 
         def check_chest_safe(pl, pm, pr, vf):
-            return pm.z > 0.058 and pl.z > 0.054 and pr.z > 0.054 and pm.z < nose.z - 0.016
+            return pm.z > 0.056 and pl.z > 0.052 and pr.z > 0.052 and pm.z < nose.z - 0.016
 
         ok = add_curved_fur_card(
             loc, nrm, flow,
@@ -1234,11 +1235,11 @@ def build_v5_dense_fur_cards():
             atlas_col=col_r,
             root_offset_n=-0.0006,
             lift_tip=c_lift,
-            s_wave=0.0012,
-            cup_fac=0.10,
-            tangent_hug=0.76,
-            roll_max=0.20,
-            gravity_drop=0.0020 * lo_taper,
+            s_wave=0.0015,
+            cup_fac=0.11,
+            tangent_hug=0.74,
+            roll_max=0.26,
+            gravity_drop=0.0024 * lo_taper,
             check_fn=check_chest_safe,
         )
         if ok:
@@ -1246,168 +1247,179 @@ def build_v5_dense_fur_cards():
             chest_mane_count += 1
 
     # ------------------------------------------------------------------
-    # ZONE 3B: SOFT LONG-HAIR FLANK/BELLY & HIND BRITCHES — (0,0,1), subzone=2 (~500 cards)
+    # ZONE 3B: LUSH LONGHAIR COLLAR, FLANKS, ARCHED BELLY SKIRT & HIND BRITCHES (~1980 cards)
     # ------------------------------------------------------------------
     body_flank_count = 0
     body_belly_count = 0
     body_britch_count = 0
-    not_tail_tri = ~((tri_c[:, 1] > 0.165) & (tri_c[:, 2] > 0.265))
+    not_tail_tri = ~(
+        ((np.abs(tri_c[:, 0]) < 0.088) & (tri_c[:, 1] > 0.165) & (tri_c[:, 2] > 0.266))
+        | ((np.abs(tri_c[:, 0]) < 0.088) & (tri_c[:, 1] > 0.175) & (tri_c[:, 2] > 0.312))
+    )
 
-    # 3B-1: Shoulder-flank transition + dorsal/rump soft contour (~110 cards)
+    # 3B-1: Snowy neck collar, shoulders, wide lateral flanks & dorsal rump (~700 cards)
     flank_mask = (
         not_tail_tri
         & (
-            ((tri_c[:, 1] >= -0.072) & (tri_c[:, 1] <= 0.015) & (tri_c[:, 2] >= 0.175) & (tri_c[:, 2] <= 0.328))
-            | ((tri_c[:, 1] >= -0.020) & (tri_c[:, 1] <= 0.185) & (tri_c[:, 2] >= 0.255) & (tri_c[:, 2] <= 0.336) & (tri_nrm[:, 2] > 0.25))
+            ((tri_c[:, 1] >= -0.155) & (tri_c[:, 1] <= -0.015) & (tri_c[:, 2] >= 0.220) & (tri_c[:, 2] <= 0.375))
+            | ((tri_c[:, 1] >= -0.095) & (tri_c[:, 1] <= 0.195) & (tri_c[:, 2] >= 0.175) & (tri_c[:, 2] <= 0.375))
         )
     )
     flank_idxs = np.nonzero(flank_mask)[0]
-    w_fl = np.where(tri_c[flank_idxs, 1] < 0.010, 1.25, 0.85 + 0.70 * smoothstep(0.26, 0.32, tri_c[flank_idxs, 2]))
+    w_fl = np.where(
+        tri_c[flank_idxs, 1] < -0.015,
+        1.25,
+        0.95 + 0.70 * smoothstep(0.055, 0.105, np.abs(tri_c[flank_idxs, 0])),
+    )
     draw_flank = sample_from_face_pool(flank_idxs, w_fl)
-    sh_body = SpatialHash(0.0062)
+    sh_body = SpatialHash(0.0040)
 
-    target_flank = 110
+    target_flank = 700
     attempts = 0
-    while body_flank_count < target_flank and attempts < 7000:
+    while body_flank_count < target_flank and attempts < 26000:
         attempts += 1
         loc, nrm, cuv, fi, bary = draw_flank()
         if loc.z <= 0.095:
             continue
-        min_d = 0.0065 if attempts < 3500 else 0.0038
+        min_d = 0.0042 if attempts < 10000 else (0.0026 if attempts < 19000 else 0.0014)
         if not sh_body.can_place(loc, min_d):
             continue
-        is_shoulder = loc.y < 0.010
-        down_z = -0.52 if is_shoulder else -0.18
+        is_collar = loc.y < -0.025
+        is_side = abs(nrm.x) > 0.35
+        t_back = float(smoothstep(-0.085, 0.030, loc.y))
+        down_z = (-0.64 * (1.0 - t_back) + (-0.42 if is_side else -0.18) * t_back)
+        y_dir = 0.66 * (1.0 - t_back) + 0.88 * t_back
+        out_x = float(np.sign(loc.x)) * (0.20 if is_collar else (0.18 if is_side else 0.08))
         flow = mathutils.Vector((
-            float(np.sign(loc.x)) * (0.14 if is_shoulder else 0.06) + float(rng_fc.uniform(-0.06, 0.06)),
-            (0.80 if is_shoulder else 0.94) + float(rng_fc.uniform(-0.05, 0.05)),
-            down_z + float(rng_fc.uniform(-0.06, 0.05)),
+            out_x + float(rng_fc.uniform(-0.08, 0.08)),
+            y_dir + float(rng_fc.uniform(-0.07, 0.07)),
+            down_z + float(rng_fc.uniform(-0.07, 0.06)),
         )).normalized()
         ok = add_curved_fur_card(
             loc, nrm, flow,
-            length=float(rng_fc.uniform(0.014, 0.021)),
-            width=float(rng_fc.uniform(0.0085, 0.0130)),
-            arch=float(rng_fc.uniform(0.0014, 0.0024)),
+            length=float(rng_fc.uniform(0.017, 0.027)),
+            width=float(rng_fc.uniform(0.0095, 0.0150)),
+            arch=float(rng_fc.uniform(0.0018, 0.0032)),
             coat_uv=cuv,
             zone_vec=(0.0, 0.0, 1.0),
             subzone_id=2,
             root_face_idx=fi,
             root_bary=bary,
-            atlas_col=0 if rng_fc.random() < 0.68 else 3,
+            atlas_col=3 if (is_collar and rng_fc.random() < 0.65) else (0 if rng_fc.random() < 0.62 else 3),
             root_offset_n=-0.0006,
-            lift_tip=float(rng_fc.uniform(0.0014, 0.0024)),
-            s_wave=0.0010,
+            lift_tip=float(rng_fc.uniform(0.0018, 0.0034)),
+            s_wave=0.0013,
             cup_fac=0.10,
-            tangent_hug=0.80,
-            roll_max=0.18,
-            gravity_drop=0.0014,
+            tangent_hug=0.76,
+            roll_max=0.24,
+            gravity_drop=0.0018,
         )
         if ok:
             sh_body.insert(loc)
             body_flank_count += 1
 
-    # 3B-2: Soft mid-lower flanks & snowy belly skirt (~190 cards)
+    # 3B-2: Clean arched snowy Ragdoll belly skirt & lower flanks (~640 cards)
     belly_mask = (
         not_tail_tri
-        & (tri_c[:, 1] >= -0.078)
-        & (tri_c[:, 1] <= 0.142)
-        & (tri_c[:, 2] >= 0.118)
+        & (tri_c[:, 1] >= -0.085)
+        & (tri_c[:, 1] <= 0.148)
+        & (tri_c[:, 2] >= 0.095)
         & (tri_c[:, 2] <= 0.245)
         & (tri_nrm[:, 2] < 0.35)
     )
     belly_idxs = np.nonzero(belly_mask)[0]
-    w_bel = 0.60 + 1.05 * smoothstep(0.24, 0.130, tri_c[belly_idxs, 2])
+    w_bel = 0.65 + 1.10 * smoothstep(0.24, 0.115, tri_c[belly_idxs, 2])
     draw_belly = sample_from_face_pool(belly_idxs, w_bel)
 
-    target_belly = 190
+    target_belly = 640
     attempts = 0
-    while body_belly_count < target_belly and attempts < 10000:
+    while body_belly_count < target_belly and attempts < 26000:
         attempts += 1
         loc, nrm, cuv, fi, bary = draw_belly()
-        if loc.z <= 0.095:
+        if loc.z <= 0.090:
             continue
-        min_d = 0.0060 if attempts < 5000 else 0.0034
+        min_d = 0.0042 if attempts < 11000 else (0.0026 if attempts < 19000 else 0.0014)
         if not sh_body.can_place(loc, min_d):
             continue
         flow = mathutils.Vector((
-            float(np.sign(loc.x)) * 0.14 + float(rng_fc.uniform(-0.06, 0.06)),
-            0.52 + float(rng_fc.uniform(-0.06, 0.06)),
-            -0.84 + float(rng_fc.uniform(-0.05, 0.05)),
+            float(np.sign(loc.x)) * 0.16 + float(rng_fc.uniform(-0.08, 0.08)),
+            0.54 + float(rng_fc.uniform(-0.08, 0.08)),
+            -0.82 + float(rng_fc.uniform(-0.05, 0.05)),
         )).normalized()
         ok = add_curved_fur_card(
             loc, nrm, flow,
-            length=float(rng_fc.uniform(0.015, 0.023)),
-            width=float(rng_fc.uniform(0.0090, 0.0138)),
-            arch=float(rng_fc.uniform(0.0016, 0.0028)),
+            length=float(rng_fc.uniform(0.016, 0.025)),
+            width=float(rng_fc.uniform(0.0090, 0.0145)),
+            arch=float(rng_fc.uniform(0.0016, 0.0030)),
             coat_uv=cuv,
             zone_vec=(0.0, 0.0, 1.0),
             subzone_id=2,
             root_face_idx=fi,
             root_bary=bary,
-            atlas_col=3 if rng_fc.random() < 0.66 else 0,
+            atlas_col=3 if rng_fc.random() < 0.72 else 0,
             root_offset_n=-0.0006,
-            lift_tip=float(rng_fc.uniform(0.0016, 0.0028)),
-            s_wave=0.0012,
+            lift_tip=float(rng_fc.uniform(0.0016, 0.0032)),
+            s_wave=0.0014,
             cup_fac=0.10,
             tangent_hug=0.76,
-            roll_max=0.20,
+            roll_max=0.25,
             gravity_drop=0.0020,
-            check_fn=lambda pl, pm, pr, vf: pm.z > 0.072 and pl.z > 0.066 and pr.z > 0.066,
+            check_fn=lambda pl, pm, pr, vf: pm.z > 0.074 and pl.z > 0.070 and pr.z > 0.070,
         )
         if ok:
             sh_body.insert(loc)
             body_belly_count += 1
 
-    # 3B-3: Soft hind-leg britches & smooth upper-leg feathering (~200 cards)
+    # 3B-3: Lush snowy hind-leg britches & rear thigh feathers (~640 cards)
     britch_mask = (
         not_tail_tri
         & (
-            ((tri_c[:, 1] >= 0.080) & (tri_c[:, 1] <= 0.230) & (tri_c[:, 2] >= 0.095) & (tri_c[:, 2] <= 0.278))
-            | ((tri_c[:, 1] >= -0.115) & (tri_c[:, 1] <= -0.045) & (tri_c[:, 2] >= 0.095) & (tri_c[:, 2] <= 0.195) & (tri_nrm[:, 1] > 0.0))
+            ((tri_c[:, 1] >= 0.070) & (tri_c[:, 1] <= 0.242) & (tri_c[:, 2] >= 0.092) & (tri_c[:, 2] <= 0.285))
+            | ((tri_c[:, 1] >= -0.120) & (tri_c[:, 1] <= -0.040) & (tri_c[:, 2] >= 0.092) & (tri_c[:, 2] <= 0.195) & (tri_nrm[:, 1] > 0.0))
         )
     )
     britch_idxs = np.nonzero(britch_mask)[0]
     is_hind_b = tri_c[britch_idxs, 1] > 0.05
-    w_br = np.where(is_hind_b, 1.05 + 1.05 * smoothstep(-0.10, 0.65, tri_nrm[britch_idxs, 1]), 0.42)
+    w_br = np.where(is_hind_b, 1.15 + 1.15 * smoothstep(-0.10, 0.65, tri_nrm[britch_idxs, 1]), 0.35)
     draw_britch = sample_from_face_pool(britch_idxs, w_br)
 
-    target_britch = 200
+    target_britch = 640
     attempts = 0
-    while body_britch_count < target_britch and attempts < 10000:
+    while body_britch_count < target_britch and attempts < 26000:
         attempts += 1
         loc, nrm, cuv, fi, bary = draw_britch()
-        if loc.z <= 0.092:
+        if loc.z <= 0.090:
             continue
-        min_d = 0.0058 if attempts < 5000 else 0.0032
+        min_d = 0.0042 if attempts < 11000 else (0.0026 if attempts < 19000 else 0.0014)
         if not sh_body.can_place(loc, min_d):
             continue
         is_hind = loc.y > 0.05
-        lo_taper = float(smoothstep(0.092, 0.170, loc.z))
+        lo_taper = float(smoothstep(0.092, 0.168, loc.z))
         flow = mathutils.Vector((
-            float(np.sign(loc.x)) * (0.12 if is_hind else 0.08) + float(rng_fc.uniform(-0.06, 0.06)),
-            (0.54 if is_hind else 0.42) + float(rng_fc.uniform(-0.06, 0.06)),
-            -0.83 + float(rng_fc.uniform(-0.05, 0.05)),
+            float(np.sign(loc.x)) * (0.16 if is_hind else 0.10) + float(rng_fc.uniform(-0.08, 0.08)),
+            (0.58 if is_hind else 0.44) + float(rng_fc.uniform(-0.08, 0.08)),
+            -0.80 + float(rng_fc.uniform(-0.06, 0.06)),
         )).normalized()
-        c_len = float((rng_fc.uniform(0.015, 0.023) if is_hind else rng_fc.uniform(0.012, 0.018)) * (0.68 + 0.32 * lo_taper))
+        c_len = float((rng_fc.uniform(0.018, 0.028) if is_hind else rng_fc.uniform(0.013, 0.020)) * (0.65 + 0.35 * lo_taper))
         ok = add_curved_fur_card(
             loc, nrm, flow,
             length=c_len,
-            width=float(rng_fc.uniform(0.0085, 0.0135)),
-            arch=float(rng_fc.uniform(0.0015, 0.0026)),
+            width=float(rng_fc.uniform(0.0090, 0.0145)),
+            arch=float(rng_fc.uniform(0.0018, 0.0032)),
             coat_uv=cuv,
             zone_vec=(0.0, 0.0, 1.0),
             subzone_id=2,
             root_face_idx=fi,
             root_bary=bary,
-            atlas_col=3 if rng_fc.random() < 0.62 else 0,
+            atlas_col=3 if rng_fc.random() < 0.68 else 0,
             root_offset_n=-0.0006,
-            lift_tip=float(rng_fc.uniform(0.0015, 0.0026)),
-            s_wave=0.0012,
+            lift_tip=float(rng_fc.uniform(0.0018, 0.0034)),
+            s_wave=0.0014,
             cup_fac=0.10,
-            tangent_hug=0.76,
-            roll_max=0.20,
-            gravity_drop=0.0018,
-            check_fn=lambda pl, pm, pr, vf: pm.z > 0.060 and pl.z > 0.056 and pr.z > 0.056,
+            tangent_hug=0.75,
+            roll_max=0.26,
+            gravity_drop=0.0022,
+            check_fn=lambda pl, pm, pr, vf: pm.z > 0.062 and pl.z > 0.058 and pr.z > 0.058,
         )
         if ok:
             sh_body.insert(loc)
@@ -1416,16 +1428,18 @@ def build_v5_dense_fur_cards():
     ruff_total_count = chest_mane_count + body_flank_count + body_belly_count + body_britch_count
 
     # ------------------------------------------------------------------
-    # ZONE 4: SILKY FLOWING RAGDOLL TAIL PLUME — (0,0,1), subzone=3 (~620 cards)
-    #   Soft sweeping 17..26mm feather plumes hugging the centered tail spine
-    #   (plush flowing feather tail — NOT a spiky dandelion pom-pom ball!)
+    # ZONE 4: SLEEK LUXURIOUS BOTTLE-BRUSH RAGDOLL TAIL PLUME — (0,0,1), subzone=3 (~1150 cards)
+    #   Broad lateral capture matching v5_03 + natural tapering tip (ZERO club/pom-pom!)
     # ------------------------------------------------------------------
     tail_count = 0
     seg_starts = tail_pts_np[:-1]
     seg_vecs = tail_pts_np[1:] - seg_starts
     seg_len2 = np.maximum(np.sum(seg_vecs * seg_vecs, axis=1), 1e-8)
 
-    tail_cand = (tri_c[:, 1] > 0.168) & (tri_c[:, 2] > 0.266)
+    tail_cand = (
+        ((np.abs(tri_c[:, 0]) < 0.088) & (tri_c[:, 1] > 0.168) & (tri_c[:, 2] > 0.278))
+        | ((np.abs(tri_c[:, 0]) < 0.088) & (tri_c[:, 1] > 0.175) & (tri_c[:, 2] > 0.312))
+    )
     cand_idxs = np.nonzero(tail_cand)[0]
     cc = tri_c[cand_idxs]
     min_d2 = np.full(len(cand_idxs), 1e9, dtype=np.float32)
@@ -1444,40 +1458,39 @@ def build_v5_dense_fur_cards():
         best_u[better] = (si + t_proj[better]) / float(n_segs)
         best_dir[better] = sn_dir
 
-    keep_t = (np.sqrt(min_d2) < 0.068) & (cc[:, 2] > 0.270)
+    keep_t = (np.sqrt(min_d2) < 0.072) & (best_u >= 0.07) & (cc[:, 2] > 0.282)
     tail_idxs = cand_idxs[keep_t]
     tail_u_map = {int(fi): (float(best_u[k]), best_dir[k]) for k, fi in enumerate(cand_idxs) if keep_t[k]}
 
     u_keep = best_u[keep_t]
-    w_tail = 0.72 + 0.58 * smoothstep(0.05, 0.35, u_keep) + 0.35 * smoothstep(0.80, 1.00, u_keep)
+    w_tail = 0.72 + 0.72 * smoothstep(0.08, 0.35, u_keep) + 0.20 * smoothstep(0.75, 1.00, u_keep)
     draw_tail = sample_from_face_pool(tail_idxs, w_tail)
-    sh_tail = SpatialHash(0.0052)
+    sh_tail = SpatialHash(0.0034)
 
-    target_tail = 620
+    target_tail = 1150
     attempts = 0
-    while tail_count < target_tail and attempts < 20000:
+    while tail_count < target_tail and attempts < 40000:
         attempts += 1
         loc, nrm, cuv, fi, bary = draw_tail()
-        min_d = 0.0052 if attempts < 9000 else (0.0034 if attempts < 15000 else 0.0018)
+        min_d = 0.0034 if attempts < 15000 else (0.0022 if attempts < 28000 else 0.0012)
         if not sh_tail.can_place(loc, min_d):
             continue
         u_t, t_dir_arr = tail_u_map[fi]
         t_dir = mathutils.Vector((float(t_dir_arr[0]), float(t_dir_arr[1]), float(t_dir_arr[2]))).normalized()
 
-        plume_env = (0.80 + 0.20 * float(smoothstep(0.0, 0.20, u_t))) * (1.0 - 0.14 * float(smoothstep(0.84, 1.00, u_t)))
-        is_flared = (tail_count % 3 == 0)
-        flare_w = (0.36 if is_flared else 0.22) * (0.85 + 0.20 * plume_env)
+        plume_env = (0.72 + 0.24 * float(smoothstep(0.08, 0.32, u_t))) * (1.0 - 0.26 * float(smoothstep(0.74, 1.00, u_t)))
+        flare_w = float(rng_fc.uniform(0.14, 0.28)) * (0.85 + 0.16 * plume_env)
         flow = (
-            t_dir * 0.84
+            t_dir * 0.90
             + nrm * flare_w
-            + mathutils.Vector((float(rng_fc.uniform(-0.07, 0.07)), 0.14, -0.14))
+            + mathutils.Vector((float(rng_fc.uniform(-0.08, 0.08)), float(rng_fc.uniform(-0.05, 0.05)), 0.0))
         ).normalized()
 
-        c_len = float(np.clip(rng_fc.uniform(0.017, 0.026) * plume_env, 0.015, 0.026))
-        c_wid = float(np.clip(rng_fc.uniform(0.0088, 0.0138) * (0.90 + 0.12 * plume_env), 0.008, 0.014))
-        c_arch = float(np.clip(rng_fc.uniform(0.0020, 0.0034), 0.0018, 0.0034))
-        c_lift = float(np.clip(rng_fc.uniform(0.0022, 0.0038), 0.0020, 0.0038))
-        col_t = 1 if rng_fc.random() < 0.78 else 3
+        c_len = float(np.clip(rng_fc.uniform(0.024, 0.040) * plume_env, 0.020, 0.040))
+        c_wid = float(np.clip(rng_fc.uniform(0.0100, 0.0165) * (0.90 + 0.16 * plume_env), 0.0090, 0.0170))
+        c_arch = float(np.clip(rng_fc.uniform(0.0022, 0.0040), 0.0018, 0.0040))
+        c_lift = float(np.clip(rng_fc.uniform(0.0028, 0.0058), 0.0022, 0.0058))
+        col_t = 1 if rng_fc.random() < 0.72 else 3
 
         ok = add_curved_fur_card(
             loc, nrm, flow,
@@ -1492,11 +1505,11 @@ def build_v5_dense_fur_cards():
             atlas_col=col_t,
             root_offset_n=-0.0006,
             lift_tip=c_lift,
-            s_wave=0.0014,
+            s_wave=0.0016,
             cup_fac=0.11,
-            tangent_hug=0.68 if is_flared else 0.76,
-            roll_max=0.26,
-            gravity_drop=0.0014,
+            tangent_hug=float(rng_fc.uniform(0.68, 0.82)),
+            roll_max=0.35,
+            gravity_drop=0.0,
         )
         if ok:
             sh_tail.insert(loc)
@@ -1506,7 +1519,7 @@ def build_v5_dense_fur_cards():
     # STRICT VERIFICATION OF ALL ZONE GUARDS, TAIL ROOT PROXIMITY & META SCHEMA!
     # ------------------------------------------------------------------
     total_cards = len(card_meta_list)
-    assert 2000 <= total_cards <= 2650, f"Card count {total_cards} outside [2000..2650]!"
+    assert 4200 <= total_cards <= 6400, f"Card count {total_cards} outside [4200..6400]!"
     assert ear_tip_count == 0, f"Apex ear-tip cards must be removed (got {ear_tip_count})!"
     max_tail_root_dist_mm = 0.0
     max_chest_root_dist_mm = 0.0

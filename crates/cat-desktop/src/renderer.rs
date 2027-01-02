@@ -553,8 +553,8 @@ impl CatRenderer3d {
         let vis = &world.visual;
         let inertia = vis.fur_inertia_world;
         let p_raw = vis.pupil_dilation.clamp(0.06, 0.96);
-        let indoor_pupil = if p_raw < 0.60 {
-            0.34 + (p_raw / 0.60) * 0.26
+        let indoor_pupil = if p_raw < 0.64 {
+            0.50 + (p_raw / 0.64) * 0.14
         } else {
             p_raw
         };

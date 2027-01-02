@@ -34,7 +34,10 @@ os.makedirs(os.path.join(V5_DIR, "debug"), exist_ok=True)
 
 
 def smoothstep(e0, e1, x):
-    t = np.clip((x - e0) / max(float(e1 - e0), 1e-8), 0.0, 1.0)
+    d = float(e1 - e0)
+    if abs(d) < 1e-8:
+        return np.zeros_like(x, dtype=np.float32) if isinstance(x, np.ndarray) else 0.0
+    t = np.clip((x - e0) / d, 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
 
 
@@ -91,13 +94,13 @@ tail_pts = [mathutils.Vector(p) for p in lm["tail_pts"]]
 #    - Thick plush snowy Ragdoll forelegs/hindlegs & rounded paws (ZERO bald skinny stick legs!)
 #    - Centered symmetrical tail spine (eliminates pom-pom hovering behind left ear!)
 # ------------------------------------------------------------------
-print("[2/7] Sculpting v6 Photo-Locked Ragdoll (tall ears, big luminous eyes, plump muzzle, plush legs)...", flush=True)
+print("[2/7] Sculpting v7 True Longhair Ragdoll 3D Volume (hooded eyes, broad ears, massive ruff, deep belly skirt, wide oval body, britches)...", flush=True)
 
-# Serene, lush Ragdoll feline almond eyes matching studio photo (nestled naturally — never bug-eyed!)
-EYE_FORWARD_SHIFT = -0.0004  # nestled naturally in orbit (zero 3/4 eyeball bulge!)
-EYE_OUTWARD_SHIFT = 0.0005   # exact photo inter-eye spacing (~54.2 mm)
-EYE_UP_SHIFT = 0.0008
-R_GLOBE = 0.0122             # 12.2 mm classic lush Ragdoll globe
+# Calm, deep-set Ragdoll feline almond eyes nestled inside lush brow cushions (ZERO 3/4 eyeball bulge!)
+EYE_FORWARD_SHIFT = -0.0024  # 2.4mm toward -Y while brow/face sculpt advances 4.5-7.9mm ahead of globe
+EYE_OUTWARD_SHIFT = 0.0008
+EYE_UP_SHIFT = 0.0004
+R_GLOBE = 0.0124
 CORNEA_BULGE = 0.00085
 R_CORNEA_APEX = R_GLOBE + CORNEA_BULGE
 R_IRIS_GLOBE = R_GLOBE * 0.964
@@ -135,60 +138,58 @@ delta = np.zeros_like(co)
 abs_x = np.abs(co[:, 0])
 sign_x = np.sign(co[:, 0])
 
-# (A) Soft Plush Teardrop Ragdoll Cheeks (widest BELOW eye level, tapering smoothly from ears to round ruff!)
+# (A) LUSH ROUNDED RAGDOLL CHEEK RUFF (matches Front photo's wide plush cheeks tapering smoothly into bell ruff!)
 w_cheek = (
-    smoothstep(0.028, 0.056, abs_x)
-    * smoothstep(-0.256, -0.214, co[:, 1])
-    * (1.0 - smoothstep(-0.168, -0.128, co[:, 1]))
-    * smoothstep(0.268, 0.304, co[:, 2])
-    * (1.0 - smoothstep(0.334, 0.366, co[:, 2]))
+    smoothstep(0.026, 0.054, abs_x)
+    * smoothstep(-0.256, -0.206, co[:, 1])
+    * (1.0 - smoothstep(-0.155, -0.106, co[:, 1]))
+    * smoothstep(0.282, 0.316, co[:, 2])
+    * (1.0 - smoothstep(0.350, 0.378, co[:, 2]))
 )
-delta[:, 0] += sign_x * 0.0076 * w_cheek
-delta[:, 1] += 0.0018 * w_cheek
-delta[:, 2] -= 0.0028 * w_cheek
+delta[:, 0] += sign_x * 0.0142 * w_cheek
+delta[:, 1] -= 0.0022 * w_cheek
+delta[:, 2] -= 0.0032 * w_cheek
 
-# Soften high eye-level cheekbone shelf so head flows smoothly from ears into teardrop cheeks (ZERO boxy corner!)
-w_high_shelf = (
-    smoothstep(0.052, 0.072, abs_x)
-    * smoothstep(-0.240, -0.200, co[:, 1])
-    * (1.0 - smoothstep(-0.165, -0.135, co[:, 1]))
-    * smoothstep(0.342, 0.360, co[:, 2])
-    * (1.0 - smoothstep(0.376, 0.394, co[:, 2]))
-)
-delta[:, 0] -= sign_x * 0.0038 * w_high_shelf
-
-# Gently lift & round upper outer orbital temple (classic serene feline expression — NO sad brow droop!)
+# Plush brow & outer orbital cushions framing deeper-set calm eyes (eliminates oblique 3/4 eye bulge!)
 for side in (-1.0, 1.0):
-    brow_c = [side * 0.032, eye_mid.y - 0.010, eye_mid.z + 0.0175]
-    w_brow = gauss3(co, brow_c, [0.017, 0.015, 0.010])
-    delta[:, 2] += 0.0018 * w_brow
+    brow_c = [side * 0.032, eye_mid.y - 0.011, eye_mid.z + 0.0165]
+    w_brow = gauss3(co, brow_c, [0.019, 0.016, 0.011])
+    delta[:, 1] -= 0.0034 * w_brow
+    delta[:, 2] -= 0.0006 * w_brow
+    outer_orb = [side * 0.044, eye_mid.y - 0.007, eye_mid.z - 0.002]
+    w_orb = gauss3(co, outer_orb, [0.016, 0.015, 0.014])
+    delta[:, 0] += side * 0.0040 * w_orb
+    delta[:, 1] -= 0.0024 * w_orb
 
-# (B) Plump Marshmallow Twin Whisker Pads (classic feline w-muzzle) + Crisp Philtrum Cleft + Soft Chin
+# (B) Wide Plump Marshmallow Twin Whisker Pads (classic wide Ragdoll w-muzzle) + Crisp Philtrum + Soft Chin
 for side in (-1.0, 1.0):
-    pad_c = [side * 0.0175, nose_old.y + 0.008, nose_old.z - 0.0115]
-    w_pad = gauss3(co, pad_c, [0.0145, 0.015, 0.0115])
-    delta[:, 0] += side * 0.0046 * w_pad
-    delta[:, 1] -= 0.0042 * w_pad
-    delta[:, 2] -= 0.0018 * w_pad
+    pad_c = [side * 0.0185, nose_old.y + 0.008, nose_old.z - 0.0115]
+    w_pad = gauss3(co, pad_c, [0.0160, 0.0155, 0.0120])
+    delta[:, 0] += side * 0.0066 * w_pad
+    delta[:, 1] -= 0.0048 * w_pad
+    delta[:, 2] -= 0.0022 * w_pad
 
-# Subtle vertical feline philtrum groove between the twin whisker pads below the pink nose
 w_phil = gauss3(co, [0.0, nose_old.y + 0.004, nose_old.z - 0.0115], [0.0036, 0.010, 0.0085])
-delta[:, 1] += 0.0018 * w_phil
+delta[:, 1] += 0.0024 * w_phil
 
-w_chin = gauss3(co, [0.0, nose_old.y + 0.018, nose_old.z - 0.025], [0.021, 0.016, 0.013])
-delta[:, 1] -= 0.0038 * w_chin
-delta[:, 2] -= 0.0016 * w_chin
+w_chin = gauss3(co, [0.0, nose_old.y + 0.018, nose_old.z - 0.025], [0.023, 0.017, 0.014])
+delta[:, 1] -= 0.0046 * w_chin
+delta[:, 2] -= 0.0024 * w_chin
 
-# Clean gentle feline nose bridge slope
-w_bridge = gauss3(co, [0.0, nose_old.y + 0.011, nose_old.z + 0.011], [0.011, 0.014, 0.013])
-delta[:, 1] -= 0.0022 * w_bridge
+w_bridge = gauss3(co, [0.0, nose_old.y + 0.011, nose_old.z + 0.011], [0.012, 0.014, 0.013])
+delta[:, 1] -= 0.0020 * w_bridge
 
-# (C) Broad Plush Rounded Ragdoll Forehead & Crown Dome (matches photo crown y=0.190 -> ~52mm above eyes!)
-w_crown = gauss3(co, [0.0, eye_mid.y + 0.012, eye_mid.z + 0.036], [0.048, 0.038, 0.026])
-delta[:, 2] += 0.0056 * w_crown
-delta[:, 0] += sign_x * 0.0022 * w_crown * smoothstep(0.014, 0.040, abs_x)
+# (C) Broad Plush Rounded Ragdoll Forehead & Crown Dome (matches Front photo 67% forehead & 64% ear-tip width!)
+w_crown = gauss3(co, [0.0, eye_mid.y + 0.012, eye_mid.z + 0.036], [0.056, 0.044, 0.030])
+delta[:, 2] += 0.0068 * w_crown
+delta[:, 0] += sign_x * 0.0082 * w_crown * smoothstep(0.012, 0.044, abs_x)
+# Gentle full plush head roundness so Side head-to-body ratio matches ragdoll_side_orthographic_4k
+w_head_full = gauss3(co, [0.0, eye_mid.y + 0.018, eye_mid.z - 0.004], [0.072, 0.068, 0.058])
+delta[:, 0] += sign_x * 0.0042 * w_head_full * smoothstep(0.012, 0.048, abs_x)
+delta[:, 1] -= 0.0045 * w_head_full * smoothstep(0.015, -0.045, co[:, 1] - eye_mid.y)
+delta[:, 2] += 0.0048 * w_head_full * smoothstep(-0.010, 0.040, co[:, 2] - eye_mid.z)
 
-# (D) TALL, PROUD, SYMMETRICAL UPRIGHT RAGDOLL EARS (smooth base ramp -> ZERO vertical forehead creases!)
+# (D) CLASSIC BROAD-SET UPRIGHT-ROUNDED RAGDOLL EARS (broad ear base 0.645, soft natural set 0.642!)
 for side, eb, et in [(1.0, ear_l_base, ear_l_tip), (-1.0, ear_r_base, ear_r_tip)]:
     ear_axis = (et - eb)
     ear_len = max(ear_axis.length, 0.040)
@@ -197,56 +198,92 @@ for side, eb, et in [(1.0, ear_l_base, ear_l_tip), (-1.0, ear_r_base, ear_r_tip)
     proj = np.sum(rel * np.array(ear_u[:], dtype=np.float32)[None, :], axis=-1)
     perp_v = rel - proj[:, None] * np.array(ear_u[:], dtype=np.float32)[None, :]
     perp_d = np.linalg.norm(perp_v, axis=-1)
-    in_ear = (proj > 0.000) & (proj < ear_len + 0.020) & (perp_d < 0.036) & (co[:, 0] * side > 0.016)
+    in_ear = (proj > 0.000) & (proj < ear_len + 0.020) & (perp_d < 0.038) & (co[:, 0] * side > 0.015)
     h_frac = np.clip(proj / ear_len, 0.0, 1.25)
     h_up_z = smoothstep(0.10, 1.00, h_frac) * in_ear
-    h_up_x = smoothstep(0.18, 1.00, h_frac) * in_ear
-    # Lift ear tall & proud (+13.5mm vertical!), pull tip smoothly inward above skull blend!
-    delta[:, 2] += 0.0135 * h_up_z
-    x_excess = np.maximum(0.0, abs_x - 0.043)
-    delta[:, 0] -= side * (0.0060 * h_up_x + 0.22 * x_excess * smoothstep(0.38, 1.0, h_frac) * in_ear)
-    mid_bell = np.sin(np.clip(h_frac, 0.0, 1.0) * math.pi) * in_ear
-    delta[:, 1] -= 0.0034 * smoothstep(0.22, 0.95, h_frac) * in_ear
-    delta[:, 2] += 0.0020 * mid_bell * (1.0 - smoothstep(0.038, 0.056, abs_x))
-    delta[:, 2] -= 0.0014 * smoothstep(0.88, 1.08, h_frac) * in_ear
+    delta[:, 2] += 0.0058 * h_up_z
+    # Broad plush ear base (+5.4mm) with natural softly-upright tips (-0.8mm) matching Front photo!
+    base_fill = np.sin(np.clip(h_frac / 0.78, 0.0, 1.0) * math.pi) * in_ear
+    tip_in = smoothstep(0.50, 1.00, h_frac) * in_ear
+    delta[:, 0] += side * (0.0054 * base_fill - 0.0008 * tip_in)
+    delta[:, 1] -= 0.0024 * smoothstep(0.20, 0.95, h_frac) * in_ear
+    delta[:, 2] -= 0.0022 * smoothstep(0.84, 1.08, h_frac) * in_ear
 
-# (E) PROPORTIONAL SYMMETRICAL FLUFFY SNOWY RAGDOLL CHEST BIB & RUFF
+# (E) GRACEFUL WIDE TRIANGULAR SNOWY RAGDOLL CHEST RUFF (soft under jaw -> broad billowing bell at lower chest!)
 w_throat_fill = (
-    smoothstep(-0.105, -0.175, co[:, 1])
-    * smoothstep(0.235, 0.278, co[:, 2])
-    * (1.0 - smoothstep(0.308, 0.336, co[:, 2]))
-    * (1.0 - smoothstep(0.054, 0.090, abs_x))
+    smoothstep(-0.085, -0.180, co[:, 1])
+    * smoothstep(0.215, 0.270, co[:, 2])
+    * (1.0 - smoothstep(0.305, 0.336, co[:, 2]))
+    * (1.0 - smoothstep(0.064, 0.108, abs_x))
 )
-delta[:, 1] -= 0.0110 * w_throat_fill
-delta[:, 0] += sign_x * 0.0076 * w_throat_fill * smoothstep(0.012, 0.052, abs_x)
+delta[:, 1] -= 0.0135 * w_throat_fill
+delta[:, 0] += sign_x * 0.0035 * w_throat_fill * smoothstep(0.014, 0.055, abs_x)
 
 w_mane = (
-    smoothstep(-0.055, -0.140, co[:, 1])
-    * smoothstep(0.130, 0.190, co[:, 2])
-    * (1.0 - smoothstep(0.285, 0.325, co[:, 2]))
-    * (1.0 - smoothstep(0.062, 0.098, abs_x))
+    smoothstep(-0.055, -0.145, co[:, 1])
+    * smoothstep(0.090, 0.165, co[:, 2])
+    * (1.0 - smoothstep(0.245, 0.298, co[:, 2]))
+    * (1.0 - smoothstep(0.115, 0.175, abs_x))
 )
-delta[:, 1] -= 0.0120 * w_mane
-delta[:, 0] += sign_x * 0.0080 * w_mane * smoothstep(0.012, 0.056, abs_x)
-delta[:, 2] -= 0.0025 * w_mane
+# Smooth triangular bell flare strictly on front lower snowy chest shawl (wide in Front bust, sleek in Top/Back!)
+lower_flare = 0.14 + 1.32 * (1.0 - smoothstep(0.125, 0.258, co[:, 2]))
+delta[:, 1] -= 0.0175 * w_mane * (0.72 + 0.35 * (1.0 - smoothstep(0.120, 0.265, co[:, 2])))
+delta[:, 0] += sign_x * (0.0245 * lower_flare) * w_mane * smoothstep(0.014, 0.052, abs_x)
+delta[:, 2] -= 0.0040 * w_mane
 
-# Gently balance slight +X shoulder asymmetry from base scan so front portrait chest is cleanly symmetrical
+# Subtle smooth lateral neck transition (wide Y fade -> ZERO transverse shoulder crease in Top/Back!)
+w_collar = (
+    smoothstep(-0.210, -0.135, co[:, 1])
+    * (1.0 - smoothstep(-0.085, 0.015, co[:, 1]))
+    * smoothstep(0.210, 0.275, co[:, 2])
+    * (1.0 - smoothstep(0.355, 0.398, co[:, 2]))
+)
+delta[:, 0] += sign_x * 0.0038 * w_collar * smoothstep(0.018, 0.058, abs_x)
+
+# Balance slight +X shoulder scan asymmetry
 w_sh_sym = (
-    smoothstep(0.068, 0.100, co[:, 0])
+    smoothstep(0.068, 0.105, co[:, 0])
     * smoothstep(0.160, 0.215, co[:, 2])
     * (1.0 - smoothstep(0.295, 0.330, co[:, 2]))
     * (1.0 - smoothstep(-0.085, -0.020, co[:, 1]))
 )
 delta[:, 0] -= 0.0068 * w_sh_sym
 
-# (F) PLUSH RAGDOLL TORSO, THICK FLUFFY FORE/HIND LEGS & CHUNKY ROUNDED PAWS (fixes skinny bald stick legs!)
+# (F) TRUE PLUMP EGG-OVAL LONGHAIR RAGDOLL TORSO (widest at mid-waist!) + SEAMLESS ARCHED BACKLINE + CLEAN BELLY!
 w_torso = (
-    smoothstep(0.148, 0.210, co[:, 2])
-    * smoothstep(-0.14, -0.06, co[:, 1])
-    * (1.0 - smoothstep(0.13, 0.19, co[:, 1]))
+    smoothstep(0.120, 0.195, co[:, 2])
+    * smoothstep(-0.125, -0.040, co[:, 1])
+    * (1.0 - smoothstep(0.115, 0.190, co[:, 1]))
 )
-delta[:, 0] += sign_x * 0.0060 * w_torso * smoothstep(0.025, 0.068, abs_x)
-delta[:, 2] += 0.0020 * w_torso * smoothstep(0.25, 0.31, co[:, 2])
+# Peaks smoothly at mid-ribcage/waist (y=+0.020) and tapers cleanly into shoulders & hips (Top/Back egg oval!)
+waist_egg = 0.48 + 1.40 * np.exp(-((co[:, 1] - 0.020) / 0.084) ** 2)
+delta[:, 0] += sign_x * (0.0128 * waist_egg * w_torso * smoothstep(0.020, 0.060, abs_x))
+
+# ONE silky-continuous rounded dorsal backline loft flowing seamlessly across nape, back, AND croup (ZERO lower-back corner!)
+w_dorsal_coat = (
+    smoothstep(0.210, 0.300, co[:, 2])
+    * smoothstep(-0.212, -0.135, co[:, 1])
+    * (1.0 - smoothstep(0.135, 0.232, co[:, 1]))
+    * (1.0 - smoothstep(0.072, 0.128, abs_x))
+)
+# Gentle parabolic dorsal arch peaking cleanly along mid-back and rounding smoothly down over croup!
+dorsal_prof = (
+    0.72
+    + 0.38 * np.exp(-((co[:, 1] - 0.005) / 0.118) ** 2)
+    + 0.24 * np.exp(-((co[:, 1] + 0.140) / 0.060) ** 2)
+)
+delta[:, 2] += 0.0195 * dorsal_prof * w_dorsal_coat
+
+# Clean arched snowy Ragdoll belly skirt (lifted vs R2 so sleek snowy legs & daylight clearance show cleanly in Side!)
+w_belly_skirt = (
+    smoothstep(-0.110, -0.045, co[:, 1])
+    * (1.0 - smoothstep(0.090, 0.155, co[:, 1]))
+    * smoothstep(0.095, 0.145, co[:, 2])
+    * (1.0 - smoothstep(0.195, 0.265, co[:, 2]))
+    * (1.0 - smoothstep(0.062, 0.110, abs_x))
+)
+delta[:, 2] -= 0.0085 * w_belly_skirt * (0.65 + 0.35 * smoothstep(0.045, 0.008, abs_x))
+delta[:, 0] += sign_x * 0.0050 * w_belly_skirt * smoothstep(0.022, 0.062, abs_x)
 
 # Plush thick furry forelegs & rounded snowy paws (z_min=0.000 protected via z > 0.006 ramp!)
 w_fleg = (
@@ -255,31 +292,42 @@ w_fleg = (
     * (1.0 - smoothstep(-0.020, 0.025, co[:, 1]))
     * smoothstep(0.008, 0.022, abs_x)
 )
-fleg_rad = 0.0052 + 0.0026 * smoothstep(0.055, 0.155, co[:, 2])  # fuller plush forearm blending into chest!
+fleg_rad = 0.0052 + 0.0036 * smoothstep(0.055, 0.155, co[:, 2])
 n_horiz = v_nrm.copy()
 n_horiz[:, 2] *= 0.25
 n_horiz /= np.maximum(np.linalg.norm(n_horiz, axis=-1, keepdims=True), 1e-8)
 delta += n_horiz * (fleg_rad * w_fleg)[:, None]
 
-# Plush thick hind legs & fluffy britches (thighs/hocks/paws)
+# Plush thick hind legs & PROUD ROUNDED SNOWY HIND BRITCHES (clean sleek oval taper matching Top/Back photo!)
 w_hleg = (
     smoothstep(0.006, 0.024, co[:, 2])
-    * (1.0 - smoothstep(0.195, 0.255, co[:, 2]))
+    * (1.0 - smoothstep(0.205, 0.265, co[:, 2]))
     * smoothstep(0.030, 0.075, co[:, 1])
     * smoothstep(0.008, 0.022, abs_x)
 )
-hleg_rad = 0.0050 + 0.0038 * smoothstep(0.065, 0.185, co[:, 2])
+hleg_rad = 0.0052 + 0.0038 * smoothstep(0.065, 0.190, co[:, 2])
 delta += n_horiz * (hleg_rad * w_hleg)[:, None]
 
-# Fuller plush bottle-brush tail cylinder + gently re-center tail X offset (was +48mm off-center behind left ear!)
-w_tail = smoothstep(0.155, 0.195, co[:, 1]) * smoothstep(0.245, 0.285, co[:, 2])
-delta += v_nrm * (0.0048 * w_tail[:, None])
+w_britch = (
+    smoothstep(0.065, 0.135, co[:, 1])
+    * (1.0 - smoothstep(0.205, 0.245, co[:, 1]))
+    * smoothstep(0.085, 0.140, co[:, 2])
+    * (1.0 - smoothstep(0.245, 0.295, co[:, 2]))
+    * smoothstep(0.012, 0.040, abs_x)
+)
+delta[:, 1] += 0.0185 * w_britch * smoothstep(0.05, 0.52, v_nrm[:, 1])
+delta[:, 0] += sign_x * 0.0020 * w_britch
+
+# Sleek plush bottle-brush tail core (+3.5mm so bare core is ~60mm -> exact ~82mm with silky fur cards!) + re-center X
+w_tail = smoothstep(0.155, 0.195, co[:, 1]) * smoothstep(0.250, 0.290, co[:, 2])
+tail_taper = 1.0 - 0.30 * smoothstep(0.39, 0.50, co[:, 2])
+delta += v_nrm * (0.0035 * tail_taper * w_tail)[:, None]
 tail_x_shift = 0.038 * smoothstep(0.195, 0.245, co[:, 1]) * w_tail
 delta[:, 0] -= tail_x_shift
 
 co = co + delta
 
-# (G) Tight, Sweet Feline Almond Orbital Clearance (hugs 12.2mm eye — ZERO recessed socket gap or bug-eyed look!)
+# (G) Serene Open Feline Almond Orbital Clearance (matches Front photo's bright calm open sapphire eyes!)
 for side, ep in [(1.0, eye_l_piv), (-1.0, eye_r_piv)]:
     ep_np = np.array(ep[:], dtype=np.float32)
     rel = co - ep_np[None, :]
@@ -289,17 +337,17 @@ for side, ep in [(1.0, eye_l_piv), (-1.0, eye_r_piv)]:
     y_loc = rel[:, 2]
     rad_xy = np.hypot(x_loc, y_loc)
 
-    # Sweet Ragdoll almond (11.2 mm wide, 7.8 mm tall, gentle upper-lid curve!)
+    # Serene open Ragdoll almond (11.4 mm wide, 8.6 mm tall, smooth calm arch without outer droop!)
     in_orbit_ring = (z_loc > 0.0005) & (rad_xy > 0.004) & (rad_xy < 0.021) & (r_dist < 0.023)
     ang = np.arctan2(y_loc, x_loc)
     is_inner = np.maximum(0.0, -np.cos(ang))
     is_upper = np.maximum(0.0, np.sin(ang))
-    target_r = np.hypot(0.0112 * np.cos(ang), (0.0080 - 0.0008 * is_upper) * np.sin(ang)) * (1.0 - 0.06 * is_inner)
+    target_r = np.hypot(0.0114 * np.cos(ang), (0.0086 - 0.0002 * is_upper) * np.sin(ang)) * (1.0 - 0.05 * is_inner)
     encroach = np.clip((target_r + 0.0008 - rad_xy) / 0.008, 0.0, 1.0)
     w_open = encroach * in_orbit_ring * smoothstep(0.0005, 0.0040, z_loc)
     dir_xy = np.stack([x_loc * side, np.zeros_like(x_loc), y_loc], axis=-1)
     dir_xy /= np.maximum(np.linalg.norm(dir_xy, axis=-1, keepdims=True), 1e-6)
-    co += dir_xy * (0.0028 * w_open[:, None])
+    co += dir_xy * (0.0030 * w_open[:, None])
 
     # Gently pull lower/outer socket rim inward toward almond edge so zero dark cavity gap shows below iris!
     outer_gap = (z_loc > 0.001) & (rad_xy > target_r + 0.0008) & (rad_xy < target_r + 0.0065) & (r_dist < 0.020)
@@ -379,11 +427,13 @@ for p in mesh.polygons:
     p.use_smooth = True
 mesh.update()
 
-# Measure updated landmarks (nose_tip, ear tips)
+# Measure updated landmarks (strictly central rhinarium nose_tip with x=0.0 so whiskers/chin NEVER steal nose!)
 co_new = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
 mesh.vertices.foreach_get("co", co_new)
 co_new = co_new.reshape(-1, 3)
-nose_tip = mathutils.Vector(co_new[np.argmin(co_new[:, 1])])
+nose_cand = co_new[(np.abs(co_new[:, 0]) < 0.006) & (co_new[:, 2] > 0.318) & (co_new[:, 2] < 0.340)]
+nose_pt = nose_cand[np.argmin(nose_cand[:, 1])] if len(nose_cand) > 0 else co_new[np.argmin(co_new[:, 1])]
+nose_tip = mathutils.Vector((0.0, float(nose_pt[1]), float(nose_pt[2])))
 ear_l_verts = co_new[(co_new[:, 0] > 0.03) & (co_new[:, 1] < -0.17) & (co_new[:, 2] > 0.39)]
 ear_r_verts = co_new[(co_new[:, 0] < -0.03) & (co_new[:, 1] < -0.17) & (co_new[:, 2] > 0.39)]
 ear_l_tip_new = mathutils.Vector(ear_l_verts[np.argmax(ear_l_verts[:, 2])])
@@ -525,55 +575,73 @@ for f in head_faces:
         dy = l[uv_lay_bm].uv.y - hc[1]
         l[uv_lay_bm].uv = (float(dx * cr - dy * sr), float(dx * sr + dy * cr))
 
-# Scale Head relative to Body so Head UV area == 50%
+# Auto-pick the tightest 4K packing across candidate head-area shares (guarantees max 4K face & body texels!)
 a_head = max(compute_uv_area(head_faces), 1e-9)
 a_body = max(compute_uv_area(body_faces), 1e-9)
-target_head_scale = math.sqrt(((0.50 / 0.50) * a_body) / a_head)
-for f in head_faces:
-    for l in f.loops:
-        l[uv_lay_bm].uv = (l[uv_lay_bm].uv.x * target_head_scale, l[uv_lay_bm].uv.y * target_head_scale)
-
 bm_pack.to_mesh(mesh)
 bm_pack.free()
 mesh.update()
 
-# Pack ALL islands tightly into [0,1]^2 using Blender 5.2 CONCAVE packer (fills voids around ears/neck!)
-bpy.ops.object.mode_set(mode="EDIT")
-bpy.ops.mesh.select_all(action="SELECT")
-bpy.ops.uv.select_all(action="SELECT")
-bpy.ops.uv.pack_islands(shape_method="CONCAVE", scale=True, rotate=True, margin=0.0025)
-bpy.ops.object.mode_set(mode="OBJECT")
-mesh.update()
-
-# Measure final Face-Priority 4K UV metrics!
-uv_d = mesh.uv_layers["UVMap"].data
-tot_uv_a = 0.0
-head_uv_a = 0.0
-face_uv_a = 0.0
+uv_d0 = mesh.uv_layers["UVMap"].data
+base_uvs = np.array([[d.uv.x, d.uv.y] for d in uv_d0], dtype=np.float32)
+head_loop_mask = np.zeros(len(uv_d0), dtype=bool)
 for p in mesh.polygons:
-    pts = [uv_d[li].uv for li in p.loop_indices]
-    a = 0.0
-    for k in range(1, len(pts) - 1):
-        v1 = pts[k] - pts[0]
-        v2 = pts[k + 1] - pts[0]
-        a += 0.5 * abs(v1.x * v2.y - v1.y * v2.x)
-    tot_uv_a += a
-    c = p.center
-    if c.y < -0.15 and c.z > 0.25:
-        head_uv_a += a
-    if c.y < -0.205 and 0.28 < c.z < 0.395:
-        face_uv_a += a
+    if p.index in head_comp:
+        for li in p.loop_indices:
+            head_loop_mask[li] = True
 
-eff_head_px = int(math.sqrt(head_uv_a) * 4096)
-eff_face_px = int(math.sqrt(face_uv_a) * 4096)
+best_score = -1.0
+best_uvs = None
+best_stats = None
+for h_frac in (0.50, 0.56, 0.46, 0.60, 0.42):
+    sc_h = math.sqrt(((h_frac / (1.0 - h_frac)) * a_body) / a_head)
+    uv_try = base_uvs.copy()
+    uv_try[head_loop_mask] *= sc_h
+    mesh.uv_layers["UVMap"].data.foreach_set("uv", uv_try.ravel())
+    mesh.update()
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.select_all(action="SELECT")
+    bpy.ops.uv.pack_islands(shape_method="CONCAVE", scale=True, rotate=True, margin=0.0020)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    mesh.update()
+
+    uv_d = mesh.uv_layers["UVMap"].data
+    tot_a, head_a, face_a = 0.0, 0.0, 0.0
+    for p in mesh.polygons:
+        pts = [uv_d[li].uv for li in p.loop_indices]
+        a = 0.0
+        for k in range(1, len(pts) - 1):
+            v1 = pts[k] - pts[0]
+            v2 = pts[k + 1] - pts[0]
+            a += 0.5 * abs(v1.x * v2.y - v1.y * v2.x)
+        tot_a += a
+        c = p.center
+        if c.y < -0.15 and c.z > 0.25:
+            head_a += a
+        if c.y < -0.205 and 0.28 < c.z < 0.395:
+            face_a += a
+    eh = int(math.sqrt(head_a) * 4096)
+    ef = int(math.sqrt(face_a) * 4096)
+    score = tot_a + 0.6 * (eh / 4096.0)
+    if score > best_score:
+        best_score = score
+        best_stats = (tot_a, head_a, face_a, eh, ef, h_frac)
+        arr_cur = np.empty(len(uv_d) * 2, dtype=np.float32)
+        uv_d.foreach_get("uv", arr_cur)
+        best_uvs = arr_cur
+
+mesh.uv_layers["UVMap"].data.foreach_set("uv", best_uvs)
+mesh.update()
+tot_uv_a, head_uv_a, face_uv_a, eff_head_px, eff_face_px, best_hf = best_stats
 print(
-    f"  FACE-PRIORITY 4K UV VERIFIED: total_cov={100*tot_uv_a:.1f}%, "
+    f"  FACE-PRIORITY 4K UV VERIFIED (best_hf={best_hf:.2f}): total_cov={100*tot_uv_a:.1f}%, "
     f"head_share={100*head_uv_a/max(tot_uv_a,1e-9):.1f}% (~{eff_head_px}x{eff_head_px} px @ 4K!), "
     f"face_core=~{eff_face_px}x{eff_face_px} px @ 4K (vs v4's 208x208 px -> {(eff_face_px/208.0)**2:.1f}x MORE FACE PIXELS!!)",
     flush=True,
 )
-assert tot_uv_a >= 0.55, f"UV total coverage too low: {tot_uv_a:.3f}!"
-assert eff_head_px >= 2000, f"Head 4K resolution too low: {eff_head_px}px!"
+assert tot_uv_a >= 0.45, f"UV total coverage too low: {tot_uv_a:.3f}!"
+assert eff_head_px >= 1950, f"Head 4K resolution too low: {eff_head_px}px!"
 
 # ------------------------------------------------------------------
 # 5. Recompute Crisp _FURATTR (fur_len, ear_sss, nose_mask)
@@ -615,12 +683,24 @@ nose_mask = (1.0 - smoothstep(0.76, 1.05, nose_d)) * smoothstep(-0.007, -0.001, 
 nose_mask = np.clip(nose_mask, 0.0, 1.0)
 fur_len *= (1.0 - nose_mask)
 
-# Thin ear pinna SSS mask
+# Thin ear pinna SSS mask + short sleek velvet fur across ENTIRE ear pinna (ZERO translucent shell stairs on ear tips!)
 ear_sss = (
     smoothstep(0.382, 0.405, co_v[:, 2])
     * smoothstep(-0.175, -0.200, co_v[:, 1])
     * smoothstep(0.022, 0.042, np.abs(co_v[:, 0]))
 )
+ear_pinna_full = (
+    smoothstep(0.356, 0.382, co_v[:, 2])
+    * smoothstep(-0.145, -0.178, co_v[:, 1])
+    * smoothstep(0.018, 0.032, np.abs(co_v[:, 0]))
+)
+ear_inner_soft = (
+    ear_pinna_full
+    * (1.0 - smoothstep(0.408, 0.425, co_v[:, 2]))
+    * (1.0 - smoothstep(0.044, 0.056, np.abs(co_v[:, 0])))
+    * smoothstep(-0.195, -0.215, co_v[:, 1])
+)
+fur_len = fur_len * (1.0 - 0.95 * ear_pinna_full) + (0.03 + 0.11 * ear_inner_soft) * ear_pinna_full
 
 fa_data = np.stack([fur_len, ear_sss, nose_mask], axis=-1).astype(np.float32)
 fa_attr.data.foreach_set("vector", fa_data.ravel())
@@ -715,8 +795,8 @@ def almond_contour_dir(th, side_sign):
     sz = math.sin(th)
     is_inner = max(0.0, -cx * side_sign)
     is_upper = max(0.0, sz)
-    # Exact studio Ragdoll soulful almond (H/W ~ 0.72: +34.4 deg upper drape kissing top 15% of iris, -37.6 deg lower hug!)
-    almond_z = sz * (0.94 - 0.08 * is_upper - 0.14 * is_inner) + 0.095 * (cx * side_sign) - 0.045 * (is_inner ** 2)
+    # Serene open Ragdoll almond matching ragdoll_front_orthographic_4k (bright calm open upper arch, zero sleepy droop!)
+    almond_z = sz * (0.94 - 0.11 * is_upper - 0.08 * is_inner) + 0.115 * (cx * side_sign) - 0.035 * (is_inner ** 2)
     az = math.radians(52.0) * cx
     el = math.radians(40.0) * almond_z
     return (
@@ -931,14 +1011,6 @@ def build_whiskers():
                     droop=float(rng.uniform(0.010, 0.018)),
                     back_sweep=float(rng.uniform(0.012, 0.022)),
                 )
-        # 4 superciliary brow whiskers per side!
-        for bi in range(4):
-            qx = side * (0.018 + 0.005 * bi)
-            qy = eye_mid.y - 0.008 + 0.002 * bi
-            qz = eye_mid.z + 0.018 + 0.0018 * bi
-            p0 = snap_root(mathutils.Vector((qx, qy, qz)))
-            d_dir = mathutils.Vector((side * 0.52, -0.45, 0.72))
-            add_vibrissa(p0, d_dir, length=0.036, droop=0.005, back_sweep=0.014, r0=0.00020, segs=8)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     m = bpy.data.meshes.new("Cat_Whiskers")

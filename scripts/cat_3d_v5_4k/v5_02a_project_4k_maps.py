@@ -761,8 +761,12 @@ def eval_tail_arc_coords(P, lm):
     tang = np.gradient(spine, axis=0)
     tang = norm3(tang)
 
-    # Only compute detailed spline projection for candidate tail points!
-    tail_w = smoothstep(0.155, 0.192, P[:, 1]) * smoothstep(0.242, 0.285, P[:, 2])
+    # Only compute detailed spline projection for candidate tail points (strictly |x| clamped off snowy rear hips!)
+    tail_w = (
+        smoothstep(0.145, 0.178, P[:, 1])
+        * smoothstep(0.236, 0.275, P[:, 2])
+        * (1.0 - smoothstep(0.044, 0.068, np.abs(P[:, 0])))
+    )
     cand = tail_w > 1e-4
     s_tail = np.zeros(len(P), dtype=np.float32)
     r_lat_yz = np.zeros(len(P), dtype=np.float32)
@@ -823,53 +827,43 @@ def project_multiview_ragdoll(P, N, FA, lm, front_rgb, front_a, side_rgb, side_a
     # (a) Smooth outer-cheek & temple soft-knee compression for v5.1 broad cloud cheeks (|x| up to 83mm):
     #     Zero change inside |x| <= 36mm (eyes, nose, muzzle, blaze untouched!), keeps wide cheeks 100%
     #     inside the front photo's smoky chocolate-seal cheek silhouette (alp_f == 1.0)!
-    cheek_band = smoothstep(0.285, 0.315, P[:, 2]) * (1.0 - smoothstep(0.375, 0.402, P[:, 2]))
+    cheek_band = smoothstep(0.265, 0.305, P[:, 2]) * (1.0 - smoothstep(0.375, 0.402, P[:, 2]))
     dx_over = np.maximum(0.0, dx_abs - 0.036)
-    dx_adj = np.sign(dx_eye) * (dx_abs - dx_over * (0.24 * cheek_band))
+    dx_adj = np.sign(dx_eye) * (dx_abs - dx_over * (0.34 * cheek_band))
 
-    # (b) Crisp upper-forehead inverted-V blaze taper (z in [0.360..0.405], |x| < 42mm):
-    #     Keeps eyes/nose 0.0mm untouched while narrowing the upper blaze tip cleanly up between the ears
-    #     so rich smoky warm chocolate-seal brow frames it tightly 1-to-1 with ragdoll_front_orthographic_4k!
     blaze_z_w = smoothstep(0.358, 0.380, P[:, 2]) * (1.0 - smoothstep(0.398, 0.416, P[:, 2]))
     blaze_x_w = 1.0 - smoothstep(0.018, 0.042, dx_abs)
     u_f = 0.49895 + dx_adj * scale_fx * (1.0 + 0.16 * blaze_z_w * blaze_x_w)
 
-    # (c) Vertical landmark lock: exact at eye_mid & nose_tip; smooth forehead-to-tall-ear reach
-    #     so v6 tall upright Ragdoll ears (z up to 0.446m) map cleanly onto the photo's tall dark-seal ears (v>=0.102)!
     dz_eye = P[:, 2] - eye_mid[2]
     dz_above = np.maximum(0.0, dz_eye)
-    # Piecewise soft reach: +4% on brow/forehead, gentle compression above z=0.410 so tall 446mm ear tips hit photo ear tips!
     dz_eff = dz_eye + dz_above * (0.042 * smoothstep(0.004, 0.032, dz_above) * (1.0 - smoothstep(0.048, 0.075, dz_above)))
-    dz_tall_ear = np.maximum(0.0, P[:, 2] - 0.412)
-    v_f = 0.4370 - dz_eff * scale_fz + dz_tall_ear * (0.48 * scale_fz)
+    dz_tall_ear = np.maximum(0.0, P[:, 2] - 0.408)
+    v_f = 0.4370 - dz_eff * scale_fz + dz_tall_ear * (0.24 * scale_fz)
 
-    # (d) Micro nose-x lock -> exact photo pink nose center 0.4988!
     d_nose_xy = np.hypot(P[:, 0] - nose_tip[0], P[:, 2] - nose_tip[2])
     w_nose_lock = 1.0 - smoothstep(0.012, 0.032, d_nose_xy)
     nose_u_err = (0.4988 - (0.49895 + (nose_tip[0] - eye_mid[0]) * scale_fx))
     u_f += nose_u_err * w_nose_lock
 
-    # (e) Clean symmetrical tall-ear interior lock (z > 0.388, v6 proud upright ears |x| in [0.022..0.064]):
-    w_ear_z = smoothstep(0.388, 0.412, P[:, 2]) * smoothstep(-0.155, -0.192, P[:, 1])
+    w_ear_z = smoothstep(0.386, 0.410, P[:, 2]) * smoothstep(-0.155, -0.192, P[:, 1])
     w_ear_r = w_ear_z * smoothstep(-0.020, -0.034, P[:, 0])
     w_ear_l = w_ear_z * smoothstep(0.020, 0.034, P[:, 0])
-    u_ear_r = np.interp(P[:, 0], [-0.070, -0.062, -0.052, -0.034, -0.020], [0.220, 0.224, 0.244, 0.342, 0.404]).astype(np.float32)
-    u_ear_l = np.interp(P[:, 0], [0.020, 0.034, 0.052, 0.062, 0.070], [0.596, 0.658, 0.756, 0.776, 0.780]).astype(np.float32)
+    u_ear_r = np.interp(P[:, 0], [-0.082, -0.070, -0.056, -0.036, -0.020], [0.218, 0.224, 0.248, 0.342, 0.404]).astype(np.float32)
+    u_ear_l = np.interp(P[:, 0], [0.020, 0.036, 0.056, 0.070, 0.082], [0.596, 0.658, 0.752, 0.776, 0.782]).astype(np.float32)
     u_f = u_f * (1.0 - w_ear_r - w_ear_l) + u_ear_r * w_ear_r + u_ear_l * w_ear_l
 
     in_f = (u_f >= 0.002) & (u_f <= 0.998) & (v_f >= 0.002) & (v_f <= 0.998)
     col_f = bilinear_sample(front_rgb, u_f, v_f)
     alp_f = np.where(in_f, bilinear_sample(front_a, u_f, v_f), 0.0)
-    # Smooth fade before bottom edge of front frame (lower snowy chest mane)
     edge_fade_f = (1.0 - smoothstep(0.93, 0.995, v_f)) * smoothstep(0.005, 0.03, v_f)
-    # Front view owns face, forehead, cheeks, inner ears, chin, snowy chest bib (y < -0.065)
-    dom_f = smoothstep(-0.050, -0.110, P[:, 1]) * smoothstep(0.160, 0.210, P[:, 2])
+    dom_f = smoothstep(-0.050, -0.110, P[:, 1]) * smoothstep(0.145, 0.200, P[:, 2])
     n_f = np.maximum(0.0, -N[:, 1])
     face_core = (
         smoothstep(-0.172, -0.205, P[:, 1])
         * smoothstep(0.270, 0.305, P[:, 2])
         * (1.0 - smoothstep(0.410, 0.424, P[:, 2]))
-        * (1.0 - smoothstep(0.070, 0.090, np.abs(P[:, 0])))
+        * (1.0 - smoothstep(0.078, 0.098, np.abs(P[:, 0])))
     )
     ear_front_w = (
         smoothstep(eye_mid[2] + 0.024, eye_mid[2] + 0.046, P[:, 2])
@@ -886,8 +880,7 @@ def project_multiview_ragdoll(P, N, FA, lm, front_rgb, front_a, side_rgb, side_a
     u_knots_s = np.array([0.895, 0.867,              0.829,             0.796,  0.668,  0.505, 0.320, 0.280, 0.22], dtype=np.float32)
     u_s = np.interp(P[:, 1], y_knots_s, u_knots_s).astype(np.float32)
 
-    # Leg X-alignment ONLY for lower legs (z < 0.165) so 100% of plush white legs land cleanly on white photo legs!
-    leg_z_w = 1.0 - smoothstep(0.125, 0.175, P[:, 2])
+    leg_z_w = 1.0 - smoothstep(0.115, 0.165, P[:, 2])
     is_fleg = leg_z_w * (1.0 - smoothstep(-0.02, 0.03, P[:, 1]))
     is_hleg = leg_z_w * smoothstep(0.04, 0.09, P[:, 1])
     u_fleg_ctr = 0.680 - 0.024 * np.clip(P[:, 2] / 0.15, 0.0, 1.0)
@@ -896,23 +889,21 @@ def project_multiview_ragdoll(P, N, FA, lm, front_rgb, front_a, side_rgb, side_a
     u_hleg = u_hleg_ctr + np.clip((u_s - 0.320) * 0.46, -0.025, 0.025)
     u_s = u_s * (1.0 - is_fleg - is_hleg) + u_fleg * is_fleg + u_hleg * is_hleg
 
-    # Vertical Z -> v_side: smooth blend between Body/Legs spline and Head spline across neck!
-    z_knots_body = np.array([-0.02, 0.000, 0.070, 0.129, 0.220, 0.326, 0.420], dtype=np.float32)
-    v_knots_body = np.array([0.895, 0.875, 0.778, 0.688, 0.525, 0.348, 0.210], dtype=np.float32)
+    z_knots_body = np.array([-0.02, 0.000, 0.070, 0.115, 0.230, 0.355, 0.435], dtype=np.float32)
+    v_knots_body = np.array([0.895, 0.875, 0.778, 0.688, 0.525, 0.348, 0.215], dtype=np.float32)
     v_s_body = np.interp(P[:, 2], z_knots_body, v_knots_body).astype(np.float32)
 
-    z_knots_head = np.array([0.160, 0.250, 0.290, float(nose_tip[2]), float(eye_mid[2]), 0.390, 0.445, 0.475], dtype=np.float32)
+    z_knots_head = np.array([0.160, 0.250, 0.290, float(nose_tip[2]), float(eye_mid[2]), 0.390, 0.440, 0.470], dtype=np.float32)
     v_knots_head = np.array([0.625, 0.495, 0.430, 0.3654,             0.3284,            0.282, 0.208, 0.180], dtype=np.float32)
     v_s_head = np.interp(P[:, 2], z_knots_head, v_knots_head).astype(np.float32)
 
     head_y_blend = smoothstep(-0.140, -0.195, P[:, 1])
     v_s = v_s_body * (1.0 - head_y_blend) + v_s_head * head_y_blend
 
-    # Upright Tail -> Side photo's curved dark-seal bushy tail!
     tail_w, s_tail, r_lat_yz, r_lat_x = eval_tail_arc_coords(P, lm)
     s_k = np.array([0.00, 0.15, 0.35, 0.55, 0.75, 0.90, 1.00], dtype=np.float32)
-    tu_k = np.array([0.280, 0.255, 0.220, 0.178, 0.135, 0.102, 0.084], dtype=np.float32)
-    tv_k = np.array([0.455, 0.545, 0.650, 0.715, 0.735, 0.728, 0.726], dtype=np.float32)
+    tu_k = np.array([0.260, 0.238, 0.206, 0.170, 0.130, 0.098, 0.080], dtype=np.float32)
+    tv_k = np.array([0.485, 0.565, 0.658, 0.715, 0.735, 0.728, 0.726], dtype=np.float32)
     tu_c = np.interp(s_tail, s_k, tu_k).astype(np.float32)
     tv_c = np.interp(s_tail, s_k, tv_k).astype(np.float32)
     dtu = np.gradient(tu_k)
@@ -923,8 +914,8 @@ def project_multiview_ragdoll(P, N, FA, lm, front_rgb, front_a, side_rgb, side_a
     pu = np.interp(s_tail, s_k, pu_k).astype(np.float32)
     pv = np.interp(s_tail, s_k, pv_k).astype(np.float32)
     tip_taper = 1.0 - 0.75 * smoothstep(0.68, 1.0, s_tail)
-    u_s_tail = tu_c + (r_lat_yz * tip_taper) * 0.024 * pu
-    v_s_tail = tv_c + (r_lat_yz * tip_taper) * 0.024 * pv
+    u_s_tail = tu_c + (r_lat_yz * tip_taper) * 0.022 * pu
+    v_s_tail = tv_c + (r_lat_yz * tip_taper) * 0.022 * pv
 
     in_s = (u_s >= 0.002) & (u_s <= 0.998) & (v_s >= 0.002) & (v_s <= 0.998)
     col_s_body = bilinear_sample(side_rgb, u_s, v_s)
@@ -959,15 +950,15 @@ def project_multiview_ragdoll(P, N, FA, lm, front_rgb, front_a, side_rgb, side_a
     v_mid_t = np.interp(u_t, u_mid_k, v_mid_k).astype(np.float32)
 
     sx_k = np.array([-0.27, -0.212, -0.130, 0.020, 0.193], dtype=np.float32)
-    sv_k = np.array([1.32,  1.40,   1.62,   1.72,  1.58], dtype=np.float32)
+    sv_k = np.array([1.22,  1.26,   1.36,   1.42,  1.34], dtype=np.float32)
     scale_tx = np.interp(P[:, 1], sx_k, sv_k).astype(np.float32)
-    ear_top_w = smoothstep(0.390, 0.412, P[:, 2]) * smoothstep(-0.160, -0.195, P[:, 1]) * smoothstep(0.020, 0.036, np.abs(P[:, 0]))
+    ear_top_w = smoothstep(0.388, 0.410, P[:, 2]) * smoothstep(-0.160, -0.195, P[:, 1]) * smoothstep(0.020, 0.036, np.abs(P[:, 0]))
     px_top = P[:, 0] * (1.0 - 0.18 * ear_top_w)
     v_t = v_mid_t - px_top * scale_tx
     u_t = u_t * (1.0 - 0.40 * ear_top_w) + np.clip(u_t, 0.818, 0.846) * (0.40 * ear_top_w)
 
-    u_t_tail = 0.340 - s_tail * (0.340 - 0.082)
-    v_t_tail = 0.515 - (r_lat_x * tip_taper) * 0.030
+    u_t_tail = 0.300 - s_tail * (0.300 - 0.068)
+    v_t_tail = 0.515 - (r_lat_x * tip_taper) * 0.028
 
     in_t = (u_t >= 0.002) & (u_t <= 0.998) & (v_t >= 0.002) & (v_t <= 0.998)
     col_t_body = bilinear_sample(top_rgb, u_t, v_t)
@@ -1141,6 +1132,61 @@ def project_multiview_ragdoll(P, N, FA, lm, front_rgb, front_a, side_rgb, side_a
         lum_bl = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
         brown_leak = np.clip((0.86 - lum_bl) / 0.36, 0.0, 1.0) * snow_bib_leg * 0.78
         rgb = rgb * (1.0 - brown_leak[:, None]) + col_snow[None, :] * brown_leak[:, None]
+
+    # (e2) Pure snowy longhair Ragdoll belly skirt & hind britches (cleans side-photo floor shadow & tail overlap!)
+    snow_belly_britch = (
+        (1.0 - tail_w)
+        * smoothstep(0.020, 0.055, P[:, 2])
+        * (1.0 - smoothstep(0.145, 0.190, P[:, 2]))
+        * smoothstep(-0.110, -0.055, P[:, 1])
+        * (1.0 - smoothstep(0.215, 0.255, P[:, 1]))
+    )
+    if np.any(snow_belly_britch > 1e-4):
+        lum_bb = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
+        sh_leak = np.clip((0.84 - lum_bb) / 0.42, 0.0, 1.0) * snow_belly_britch * 0.88
+        rgb = rgb * (1.0 - sh_leak[:, None]) + col_snow[None, :] * sh_leak[:, None]
+
+    # (e3) Clean warm creamy-ivory dorsal/lateral nape collar behind ears (eliminates dark gray ear-back smudge!)
+    nape_collar = (
+        (1.0 - ear_back_w)
+        * (1.0 - in_ear_pinna)
+        * smoothstep(-0.185, -0.155, P[:, 1])
+        * (1.0 - smoothstep(-0.085, -0.045, P[:, 1]))
+        * smoothstep(0.270, 0.310, P[:, 2])
+        * (1.0 - smoothstep(0.368, 0.398, P[:, 2]))
+    )
+    if np.any(nape_collar > 1e-4):
+        lum_nc = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
+        nape_dark = np.clip((0.76 - lum_nc) / 0.38, 0.0, 1.0) * nape_collar * 0.82
+        col_nape = np.array([0.895, 0.865, 0.828], dtype=np.float32)
+        rgb = rgb * (1.0 - nape_dark[:, None]) + col_nape[None, :] * nape_dark[:, None]
+
+    # (e4) Rich chocolate-seal proximal tail-base continuity (strictly |x| clamped off snowy rear hips!)
+    prox_tail = (
+        smoothstep(0.145, 0.178, P[:, 1])
+        * smoothstep(0.240, 0.276, P[:, 2])
+        * (1.0 - smoothstep(0.042, 0.062, np.abs(P[:, 0])))
+        * (1.0 - smoothstep(0.26, 0.44, s_tail))
+    )
+    if np.any(prox_tail > 1e-4):
+        lum_pt = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
+        pale_root = smoothstep(0.32, 0.64, lum_pt) * prox_tail * 0.86
+        col_tail_root = np.array([0.245, 0.188, 0.150], dtype=np.float32)
+        rgb = rgb * (1.0 - pale_root[:, None]) + col_tail_root[None, :] * pale_root[:, None]
+
+    # (e5) Gentle warm golden-fawn dorsal saddle chroma richness (matches studio Side & Top/Back photos!)
+    saddle_zone = (
+        (1.0 - tail_w)
+        * smoothstep(-0.065, -0.010, P[:, 1])
+        * (1.0 - smoothstep(0.155, 0.205, P[:, 1]))
+        * smoothstep(0.195, 0.255, P[:, 2])
+    )
+    if np.any(saddle_zone > 1e-4):
+        lum_sd = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
+        mid_fawn = smoothstep(0.42, 0.62, lum_sd) * (1.0 - smoothstep(0.84, 0.93, lum_sd)) * saddle_zone
+        warm_gain = np.array([1.035, 0.985, 0.910], dtype=np.float32)[None, :]
+        rgb_warm = np.clip(np.power(np.clip(rgb, 1e-4, 1.0), 1.07) * warm_gain, 0.0, 1.0)
+        rgb = rgb * (1.0 - 0.65 * mid_fawn[:, None]) + rgb_warm * (0.65 * mid_fawn[:, None])
 
     # (f) Wet pink nose leather polish: keep photo's natural coral-pink & crisp dark nostrils!
     in_nose = wn > 0.08

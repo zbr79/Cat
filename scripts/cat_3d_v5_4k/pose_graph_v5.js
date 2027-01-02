@@ -141,7 +141,7 @@
   const TAIL_PROFILES = {
     GreetingHook:     { rx: [24, 18, 12,  8,  6,  8, 10], rz: [0, 0, 0, 0, 0, 0, 0], puff: 0.04, mode: "sway",   floor: false },
     ExcitementQuiver: { rx: [28, 20, 14,  8,  4,  4,  5], rz: [0, 0, 0, 0, 0, 0, 0], puff: 0.10, mode: "quiver", floor: false },
-    NeutralWalk:      { rx: [ 0,  0,  0,  2,  4,  5,  5], rz: [0, 0, 0, 0, 0, 0, 0], puff: 0.02, mode: "sway",   floor: false },
+    NeutralWalk:      { rx: [ 0,  0,  0,  0,  0,  0,  0], rz: [0, 0, 0, 0, 0, 0, 0], puff: 0.02, mode: "sway",   floor: false },
     TipFlick:         { rx: [ 4,  4,  2,  4,  6,  8,  8], rz: [0, 0, 0, 0, 0, 0, 0], puff: 0.06, mode: "flick",  floor: false },
     AnnoyedLash:      { rx: [ 6,  4,  2,  0,  2,  2,  4], rz: [0, 0, 0, 0, 0, 0, 0], puff: 0.36, mode: "lash",   floor: false },
     FloorThump:       { rx: [-6, -4, -2,  0,  2,  2,  2], rz: [14,10, 6, 4, 2, 0, 0], puff: 0.18, mode: "thump",  floor: true  },
@@ -648,14 +648,14 @@
       this._microSaccadePitch = 0;
       this._prevGazeYaw = 0;
       this._prevGazePitch = 0;
-      this._pupilDilation = 0.38;
+      this._pupilDilation = 0.58;
       this._orientPulse = 0;
       this._ambientLux = 0.58;
       this._elapsedS = 0;
 
       // ── Stage 5: Unilateral Dual-Ear Radar ──
-      this._earL = { pitch: { pos: 2, vel: 0 }, swivel: { pos: 3, vel: 0 }, splay: { pos: -3, vel: 0 } };
-      this._earR = { pitch: { pos: 2, vel: 0 }, swivel: { pos: 3, vel: 0 }, splay: { pos: -3, vel: 0 } };
+      this._earL = { pitch: { pos: 3, vel: 0 }, swivel: { pos: 2, vel: 0 }, splay: { pos: 0, vel: 0 } };
+      this._earR = { pitch: { pos: 3, vel: 0 }, swivel: { pos: 2, vel: 0 }, splay: { pos: 0, vel: 0 } };
       this._earFlickSide = 0; // -1=L, +1=R
       this._earFlickPhase = 0;
       this._earFlickCountdown = 8.0;
@@ -771,11 +771,11 @@
       this._petAfterglowS = 0;
       this._elevatorButt = 0;
       this._lastWarningCue = "";
-      this._earL.pitch.pos = this._earL.pitch.vel = 0;
-      this._earL.swivel.pos = 10; this._earL.swivel.vel = 0;
+      this._earL.pitch.pos = 3; this._earL.pitch.vel = 0;
+      this._earL.swivel.pos = 2; this._earL.swivel.vel = 0;
       this._earL.splay.pos = 0; this._earL.splay.vel = 0;
-      this._earR.pitch.pos = this._earR.pitch.vel = 0;
-      this._earR.swivel.pos = 10; this._earR.swivel.vel = 0;
+      this._earR.pitch.pos = 3; this._earR.pitch.vel = 0;
+      this._earR.swivel.pos = 2; this._earR.swivel.vel = 0;
       this._earR.splay.pos = 0; this._earR.splay.vel = 0;
     }
 
@@ -808,6 +808,12 @@
       this._histGoalYaw.fill(this._catYaw);
       this._histChestYaw.fill(this._catYaw);
       this._histPelvisYaw.fill(this._catYaw);
+      this._elapsedS = 0;
+      this._tailPhase = 0;
+      for (let i = 0; i < 7; i += 1) {
+        this._tailRx[i].pos = this._tailRx[i].vel = 0;
+        this._tailRz[i].pos = this._tailRz[i].vel = 0;
+      }
     }
 
     // Exact surface & height query (kills 6 mm off-rug floating!)
@@ -2060,9 +2066,9 @@
       const dNeckTotal = clamp(wrapPi(this._springHead.pos - this._springChest.pos), -78 * DEG2RAD, 78 * DEG2RAD) * gazeAuth;
       stepCritDamped(this._headPitchSpring, relPitchRaw * gazeAuth, 11.5, dt);
 
-      // Curious head tilt (10-16 deg roll on Head during novel/elevated targets!)
+      // Curious head tilt (10-16 deg roll on Head during novel off-axis targets — straight-ahead calm gaze stays level!)
       let rollTgt = 0;
-      if (gazeAuth > 0.5 && (this._gazeSlot === "MotionTransient" || this._gazeSlot === "AcousticProbe" || this._gazeSlot === "PlayerCamera") && (this._habituation[this._gazeSlot] || 0) < 0.45) {
+      if (gazeAuth > 0.5 && Math.abs(relYawRaw) > 0.14 && (this._gazeSlot === "MotionTransient" || this._gazeSlot === "AcousticProbe" || this._gazeSlot === "PlayerCamera") && (this._habituation[this._gazeSlot] || 0) < 0.45) {
         const tiltSign = relYawRaw >= 0 ? 1 : -1;
         rollTgt = tiltSign * lerp(10 * DEG2RAD, 16 * DEG2RAD, clamp(novelty, 0, 1));
       }
@@ -2116,9 +2122,9 @@
       this._setBoneAbsLocalRot("Eye_L", this._eyePitch, 0, this._eyeYawL);
       this._setBoneAbsLocalRot("Eye_R", this._eyePitch, 0, this._eyeYawR);
 
-      // Biological pupil dilation driver (expressive feline oval ~0.36 in bright daylight matching studio photo, wide saucer in evening/play)
+      // Biological pupil dilation driver (calm studio Ragdoll oval-round ~0.58 matching front photo, wide saucer in evening/play)
       this._orientPulse *= Math.exp(-dt / 2.0);
-      const luxBase = clamp(0.74 - 0.68 * Math.pow(clamp(this._ambientLux, 0, 1.2), 0.95), 0.34, 0.84);
+      const luxBase = clamp(0.84 - 0.44 * Math.pow(clamp(this._ambientLux, 0, 1.2), 0.90), 0.52, 0.88);
       const arousal = clamp(
         (inp.toyActive ? 0.55 : 0)
         + (this._overstimStage >= 2 ? 0.14 * this._overstimStage : 0)
@@ -2128,7 +2134,7 @@
       );
       const nearMiosis = -0.04 * smoothstep(0.42, 0.18, dist3d);
       const hippus = 0.012 * Math.sin(this._elapsedS * TWO_PI * 0.43) + 0.006 * Math.sin(this._elapsedS * TWO_PI * 0.71 + 1.3);
-      let pupilTgt = clamp(lerp(luxBase, 0.92, arousal) + this._orientPulse + nearMiosis + hippus, 0.30, 0.94);
+      let pupilTgt = clamp(lerp(luxBase, 0.92, arousal) + this._orientPulse + nearMiosis + hippus, 0.48, 0.94);
       if (this._posture === "Sleep_Curl") pupilTgt = Math.min(pupilTgt, 0.32);
       const tauP = pupilTgt < this._pupilDilation ? 0.32 : (this._orientPulse > 0.08 ? 0.24 : 1.05);
       this._pupilDilation += (pupilTgt - this._pupilDilation) * (1.0 - Math.exp(-dt / tauP));
@@ -2180,8 +2186,8 @@
         stimPriority = 0.75;
       }
 
-      let tgtLPitch = 2, tgtLSwivel = 3, tgtLSplay = -3;
-      let tgtRPitch = 2, tgtRSwivel = 3, tgtRSplay = -3;
+      let tgtLPitch = 3, tgtLSwivel = 2, tgtLSplay = 0;
+      let tgtRPitch = 3, tgtRSwivel = 2, tgtRSplay = 0;
       let atkOmega = 22.0, decOmega = 3.2;
 
       // Priority 1: Grooming unilateral clearance fold-back (pin ONLY the wiped ear!)
@@ -2380,7 +2386,8 @@
       for (let i = 0; i < 7; i += 1) {
         let waveRx = 0, waveRz = 0;
         if (prof.mode === "sway") {
-          waveRz = (3.5 + 1.5 * i) * Math.sin(TWO_PI * this._tailPhase - 0.48 * i);
+          const swayRamp = smoothstep(0.0, 0.85, this._elapsedS);
+          waveRz = swayRamp * (3.5 + 1.5 * i) * Math.sin(TWO_PI * this._tailPhase - 0.48 * i);
         } else if (prof.mode === "quiver") {
           waveRz = i >= 4 ? (2.5 + 1.1 * (i - 4)) * Math.sin(TWO_PI * 10.5 * this._elapsedS + i * 0.4) : 0;
         } else if (prof.mode === "flick") {

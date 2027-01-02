@@ -1865,7 +1865,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           const im = shaders.createIrisMaterial(iris0, {
             flipIrisY: -1.0,
             pupilDilation: 0.38,
-            lidUpper: 0.68,
+            lidUpper: 0.72,
             lidLower: -0.76,
             limbusTint: new THREE.Color(0.022, 0.044, 0.088),
             tapetumColor: new THREE.Color(0.68, 0.14, 0.10),
@@ -1881,7 +1881,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           const cm = shaders.createCorneaMaterial({
             eyeEnvMap: env0.eyeEnvMap,
             flipIrisY: -1.0,
-            lidUpper: 0.64,
+            lidUpper: 0.68,
             lidLower: -0.72,
             envMapIntensity: 0.78,
           });
@@ -1989,9 +1989,22 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         setCam: (i) => { applyCam(i, true); renderer.render(scene, camera); },
         setCamOrbit: (posArr, tgtArr, doRender = true) => {
           camTween = null;
+          camera.up.set(0, 1, 0);
           camera.position.set(posArr[0], posArr[1], posArr[2]);
           controls.target.set(tgtArr[0], tgtArr[1], tgtArr[2]);
           controls.update();
+          if (doRender) renderer.render(scene, camera);
+        },
+        setCamRaw: (posArr, tgtArr, upArr = [0, 1, 0], doRender = true) => {
+          camTween = null;
+          camera.up.set(upArr[0], upArr[1], upArr[2]);
+          camera.position.set(posArr[0], posArr[1], posArr[2]);
+          camera.lookAt(tgtArr[0], tgtArr[1], tgtArr[2]);
+          camera.updateMatrixWorld(true);
+          if (doRender) renderer.render(scene, camera);
+        },
+        setShadows: (enabled, doRender = true) => {
+          studioGroup.visible = sceneIdx === 1 && !!enabled;
           if (doRender) renderer.render(scene, camera);
         },
         setTime: (i) => { applyTimeOfDay(i, true); stepWorld(1 / 60); renderer.render(scene, camera); },

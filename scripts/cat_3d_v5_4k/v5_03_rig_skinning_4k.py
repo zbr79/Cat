@@ -153,6 +153,116 @@ def eval_tail_uncurve_dx(pts_nx3):
 
 body_dx = eval_tail_uncurve_dx(body_co)
 body_co[:, 0] += body_dx
+
+# Save upright-tail vertex mask BEFORE relaxing the tail downward (broad enough for ALL outer tail walls, safely behind lifted rump!)
+IS_TAIL_VERT = (
+    ((np.abs(body_co[:, 0]) < 0.095) & (body_co[:, 1] > 0.168) & (body_co[:, 2] > 0.268))
+    | ((np.abs(body_co[:, 0]) < 0.095) & (body_co[:, 1] > 0.175) & (body_co[:, 2] > 0.315))
+)
+tail_v_upright = body_co[IS_TAIL_VERT]
+
+# Extract exact upright 8-point centerline BEFORE YZ relaxation (strictly X = 0.000!)
+_upright_pts_8 = [mathutils.Vector((0.0, 0.176, 0.274))]
+for _zs in np.linspace(0.298, 0.490, 7):
+    _band = tail_v_upright[np.abs(tail_v_upright[:, 2] - _zs) < 0.018]
+    if len(_band) > 0:
+        _upright_pts_8.append(mathutils.Vector((0.0, float(np.mean(_band[:, 1])), float(_zs))))
+    else:
+        _prev = _upright_pts_8[-1]
+        _upright_pts_8.append(mathutils.Vector((0.0, _prev.y + 0.005, float(_zs))))
+for _ in range(2):
+    _sm = [_upright_pts_8[0]]
+    for _i in range(1, 7):
+        _p = 0.22 * _upright_pts_8[_i - 1] + 0.56 * _upright_pts_8[_i] + 0.22 * _upright_pts_8[_i + 1]
+        _p.x = 0.0
+        _sm.append(_p)
+    _sm.append(_upright_pts_8[-1])
+    _upright_pts_8 = _sm
+
+# Build dense 65-point right-handed Frenet tables for P_old(s) (upright) -> P_new(s) (sleek low Ragdoll J-sweep tail)!
+_up8 = np.array([[p.x, p.y, p.z] for p in _upright_pts_8], dtype=np.float32)
+_seg_l = np.linalg.norm(_up8[1:] - _up8[:-1], axis=1)
+_s8 = np.concatenate([[0.0], np.cumsum(_seg_l)])
+_L_old = max(float(_s8[-1]), 1e-4)
+_s8 /= _L_old
+
+_N_TAB = 65
+_s_tab = np.linspace(0.0, 1.0, _N_TAB, dtype=np.float32)
+_P_old_yz = np.column_stack([
+    np.interp(_s_tab, _s8, _up8[:, 1]),
+    np.interp(_s_tab, _s8, _up8[:, 2]),
+]).astype(np.float32)
+_T_old_yz = np.gradient(_P_old_yz, axis=0).astype(np.float32)
+_T_old_yz /= np.maximum(np.linalg.norm(_T_old_yz, axis=1, keepdims=True), 1e-6)
+# Right-handed YZ normal: (X x N) = T => N_yz = (+T_z, -T_y)!
+_N_old_yz = np.column_stack([_T_old_yz[:, 1], -_T_old_yz[:, 0]]).astype(np.float32)
+
+# Strictly-descending graceful Ragdoll J-sweep tail P_new(s) (~29.8cm, Side W/H ~1.60, tail_bot ~8%H, soft +10 deg feather tip!)
+_L_new = 0.298
+_el_deg = -47.0 - 12.0 * np.sin(math.pi * np.power(_s_tab, 0.70)) + 57.0 * smoothstep(0.43, 1.00, _s_tab)
+_el_rad = np.deg2rad(_el_deg).astype(np.float32)
+_T_new_yz = np.column_stack([np.cos(_el_rad), np.sin(_el_rad)]).astype(np.float32)
+_N_new_yz = np.column_stack([_T_new_yz[:, 1], -_T_new_yz[:, 0]]).astype(np.float32)
+_P_new_yz = np.zeros((_N_TAB, 2), dtype=np.float32)
+_P_new_yz[0] = np.array([0.176, 0.274], dtype=np.float32)
+_ds_new = _L_new / float(_N_TAB - 1)
+for _ti in range(1, _N_TAB):
+    _P_new_yz[_ti] = _P_new_yz[_ti - 1] + 0.5 * (_T_new_yz[_ti - 1] + _T_new_yz[_ti]) * _ds_new
+
+
+def _project_onto_old_tail_yz(yz_nx2):
+    """Exact closest-point projection onto upright tail polyline _P_old_yz -> (s, d_t, d_n, idx_f)."""
+    diff = yz_nx2[:, None, :] - _P_old_yz[None, :, :]  # (N, 65, 2)
+    d2 = np.sum(diff * diff, axis=2)
+    ci = np.argmin(d2, axis=1)
+    # Refine continuous s along local tangent T_old
+    rel = yz_nx2 - _P_old_yz[ci]
+    t_loc = _T_old_yz[ci]
+    dt_step = np.sum(rel * t_loc, axis=1)
+    s_est = np.clip(_s_tab[ci] + dt_step / _L_old, 0.0, 1.0)
+    # Re-evaluate frame at refined s_est
+    p_o = np.column_stack([np.interp(s_est, _s_tab, _P_old_yz[:, 0]), np.interp(s_est, _s_tab, _P_old_yz[:, 1])]).astype(np.float32)
+    t_o = np.column_stack([np.interp(s_est, _s_tab, _T_old_yz[:, 0]), np.interp(s_est, _s_tab, _T_old_yz[:, 1])]).astype(np.float32)
+    t_o /= np.maximum(np.linalg.norm(t_o, axis=1, keepdims=True), 1e-6)
+    n_o = np.column_stack([t_o[:, 1], -t_o[:, 0]]).astype(np.float32)
+    rel2 = yz_nx2 - p_o
+    d_t = np.sum(rel2 * t_o, axis=1)
+    d_n = np.sum(rel2 * n_o, axis=1)
+    return s_est, d_t, d_n, t_o, n_o
+
+
+def eval_tail_frenet_body(pts_nx3):
+    """Smooth diffeomorphic right-handed Frenet map of Cat_Body tail onto graceful low-sweeping Ragdoll J-tail!
+    100% lateral tail coverage (ZERO vertical tail-base fin!) + natural tapered bottle-brush cross-section."""
+    x = pts_nx3[:, 0]
+    y = pts_nx3[:, 1]
+    z = pts_nx3[:, 2]
+    w_x = np.where(z > 0.315, 1.0, smoothstep(0.096, 0.058, np.abs(x)))
+    w_t = w_x * smoothstep(0.155, 0.180, y) * smoothstep(0.258, 0.286, z)
+    idx = np.nonzero(w_t > 1e-5)[0]
+    if len(idx) == 0:
+        return pts_nx3.copy()
+
+    s_est, d_t, d_n, _to, _no = _project_onto_old_tail_yz(pts_nx3[idx, 1:3])
+    p_n = np.column_stack([np.interp(s_est, _s_tab, _P_new_yz[:, 0]), np.interp(s_est, _s_tab, _P_new_yz[:, 1])]).astype(np.float32)
+    t_n = np.column_stack([np.interp(s_est, _s_tab, _T_new_yz[:, 0]), np.interp(s_est, _s_tab, _T_new_yz[:, 1])]).astype(np.float32)
+    t_n /= np.maximum(np.linalg.norm(t_n, axis=1, keepdims=True), 1e-6)
+    n_n = np.column_stack([t_n[:, 1], -t_n[:, 0]]).astype(np.float32)
+
+    # Natural Ragdoll bottle-brush fullness tapering gracefully at tip (exact ~82mm with cards!)
+    r_fluff = 1.0 + 0.14 * np.sin(math.pi * np.power(s_est, 0.85)) * smoothstep(0.08, 0.30, s_est) - 0.16 * smoothstep(0.72, 1.00, s_est)
+    x_m = x[idx] * r_fluff
+    yz_m = p_n + d_t[:, None] * t_n + (d_n * r_fluff)[:, None] * n_n
+
+    out = pts_nx3.copy()
+    wt = w_t[idx]
+    out[idx, 0] = x[idx] + (x_m - x[idx]) * wt
+    out[idx, 1] = y[idx] + (yz_m[:, 0] - y[idx]) * wt
+    out[idx, 2] = z[idx] + (yz_m[:, 1] - z[idx]) * wt
+    return out
+
+
+body_co = eval_tail_frenet_body(body_co)
 cat_obj.data.vertices.foreach_set("co", np.ascontiguousarray(body_co, dtype=np.float32).ravel())
 
 # Clear stale custom split normals on Cat_Body so glTF computes exact smooth + morph normals!
@@ -178,7 +288,7 @@ body_nrm = np.empty(n_v * 3, dtype=np.float32)
 cat_obj.data.vertices.foreach_get("normal", body_nrm)
 body_nrm = body_nrm.reshape(-1, 3)
 
-# Update Cat_FurCards with the exact same tail straightening + re-transfer smooth skin normals!
+# Update Cat_FurCards: X-straighten, then RIGID per-card Frenet rotation for tail_plume cards (ZERO spikes/shear!)
 n_fcv = len(fc_obj.data.vertices)
 fc_co = np.empty(n_fcv * 3, dtype=np.float32)
 fc_obj.data.vertices.foreach_get("co", fc_co)
@@ -187,7 +297,6 @@ fc_co = fc_co.reshape(-1, 3)
 fc_dx = eval_tail_uncurve_dx(fc_co)
 fc_co[:, 0] += fc_dx
 
-# Fine-snap tail_plume card roots directly onto straightened Cat_Body triangles so drift == 0.000mm
 card_root_attr = fc_obj.data.attributes["_CARDROOT"]
 card_root_buf = np.empty(n_fcv * 3, dtype=np.float32)
 fc_transfer_nrms = np.zeros((n_fcv, 3), dtype=np.float32)
@@ -199,16 +308,29 @@ for cmeta in FC_META["cards"]:
     rb = np.array(cmeta["root_bary"], dtype=np.float32)
     tri = poly_verts[rf]
     root_body_pos = rb[0] * body_co[tri[0]] + rb[1] * body_co[tri[1]] + rb[2] * body_co[tri[2]]
-    if cmeta["subzone"] == "tail_plume":
-        # Remove any tiny residual sub-mm discrepancy from analytic dx vs barycentric surface
-        cur_root = fc_co[vs + 1]
-        corr = root_body_pos - cur_root
-        if float(np.linalg.norm(corr)) < 0.015:
-            fc_co[vs : vs + vpc] += corr[None, :]
-    # Store updated _CARDROOT for all 12 verts of card
+
+    cur_root = fc_co[vs + 1]
+    corr = root_body_pos - cur_root
+    if cmeta["subzone"] == "tail_plume" or float(np.linalg.norm(corr)) >= 0.020:
+        # Exact rigid right-handed YZ rotation of ALL 12 card vertices around card root -> ZERO spikes & ZERO drift!
+        r_old = fc_co[vs + 1].copy()
+        s_r, _dt, _dn, t_o, n_o = _project_onto_old_tail_yz(r_old[1:3][None, :])
+        sr = float(s_r[0])
+        tn = np.array([float(np.interp(sr, _s_tab, _T_new_yz[:, 0])), float(np.interp(sr, _s_tab, _T_new_yz[:, 1]))], dtype=np.float32)
+        tn /= max(float(np.linalg.norm(tn)), 1e-6)
+        nn = np.array([tn[1], -tn[0]], dtype=np.float32)
+        to = t_o[0]
+        no = n_o[0]
+        R_yz = np.outer(tn, to) + np.outer(nn, no)
+        rel_c = fc_co[vs : vs + vpc] - r_old[None, :]
+        rel_rot = rel_c.copy()
+        rel_rot[:, 1:3] = rel_c[:, 1:3] @ R_yz.T
+        fc_co[vs : vs + vpc] = root_body_pos[None, :] + rel_rot
+    elif float(np.linalg.norm(corr)) > 1e-6:
+        fc_co[vs : vs + vpc] += corr[None, :]
+
     for k in range(vpc):
         card_root_buf[(vs + k) * 3 : (vs + k) * 3 + 3] = root_body_pos
-    # Transfer smooth Cat_Body vertex normals per-row via exact barycentric coordinates
     for row_info in cmeta["rows"]:
         r = int(row_info["row"])
         rf_r = int(row_info["face_idx"])
@@ -226,38 +348,24 @@ fc_obj.data.update()
 fc_obj.data.normals_split_custom_set_from_vertices(fc_transfer_nrms.tolist())
 fc_obj.data.update()
 
-# Extract exact straightened 8-point tail centerline strictly on X = 0.000!
-tail_mask_hi = (body_co[:, 1] > 0.165) & (body_co[:, 2] > 0.265)
-tail_v_hi = body_co[tail_mask_hi]
+# Sample exact 8 smooth rest-tail bone points along P_new(s), strictly X = 0.000!
+_s_bones = np.linspace(0.0, 1.0, 8, dtype=np.float32)
+tail_pts_8 = [
+    mathutils.Vector((
+        0.0,
+        float(np.interp(sb, _s_tab, _P_new_yz[:, 0])),
+        float(np.interp(sb, _s_tab, _P_new_yz[:, 1])),
+    ))
+    for sb in _s_bones
+]
+
+tail_v_hi = body_co[IS_TAIL_VERT]
 tail_x_med = float(np.median(tail_v_hi[:, 0]))
-tail_x_max_abs = float(np.max(np.abs(np.array([
-    np.median(tail_v_hi[np.abs(tail_v_hi[:, 2] - zc) < 0.015, 0])
-    for zc in np.linspace(0.285, 0.485, 10)
-    if (np.abs(tail_v_hi[:, 2] - zc) < 0.015).sum() > 5
-]))))
-print(f"  Straightened tail centerline: median X = {tail_x_med*1000:+.2f} mm, max slice |X| = {tail_x_max_abs*1000:.2f} mm!", flush=True)
-
-# Build 8 smooth arc-length points from sacral root to tail tip, strictly X = 0.000!
-# Follow tail upward along Z from 0.275 to 0.492
-tail_pts_8 = [mathutils.Vector((0.0, 0.178, 0.272))]
-z_samples = np.linspace(0.296, 0.490, 7)
-for zs in z_samples:
-    band = tail_v_hi[np.abs(tail_v_hi[:, 2] - zs) < 0.018]
-    if len(band) > 0:
-        tail_pts_8.append(mathutils.Vector((0.0, float(np.mean(band[:, 1])), float(zs))))
-    else:
-        prev = tail_pts_8[-1]
-        tail_pts_8.append(mathutils.Vector((0.0, prev.y + 0.005, float(zs))))
-
-# Light YZ smoothing on interior tail joints so all 7 segments have smooth curvature
-for _ in range(2):
-    sm = [tail_pts_8[0]]
-    for i in range(1, 7):
-        p = 0.22 * tail_pts_8[i - 1] + 0.56 * tail_pts_8[i] + 0.22 * tail_pts_8[i + 1]
-        p.x = 0.0
-        sm.append(p)
-    sm.append(tail_pts_8[-1])
-    tail_pts_8 = sm
+print(
+    f"  Frenet low-sweeping plush tail: median X = {tail_x_med*1000:+.2f} mm, "
+    f"root=({tail_pts_8[0].y:.3f},{tail_pts_8[0].z:.3f}) -> tip=({tail_pts_8[-1].y:.3f},{tail_pts_8[-1].z:.3f})!",
+    flush=True,
+)
 
 # ------------------------------------------------------------------
 # 3. Sculpt 4 Synchronized Anatomically True Breed Morph Targets
@@ -349,7 +457,7 @@ def eval_breed_deform(pts_nx3, morph_name):
     w_ruff = smoothstep(-0.030, -0.145, y) * smoothstep(0.115, 0.195, z) * smoothstep(0.325, 0.245, z)
     w_torso = smoothstep(0.100, 0.185, z) * smoothstep(0.285, 0.235, z) * smoothstep(-0.155, -0.075, y) * smoothstep(0.210, 0.130, y)
     t_dist, t_rad, t_u = tail_closest_info(p)
-    w_tail = smoothstep(0.072, 0.022, t_dist) * smoothstep(0.155, 0.195, y) * smoothstep(0.265, 0.305, z)
+    w_tail = smoothstep(0.072, 0.022, t_dist) * smoothstep(0.165, 0.205, y) * smoothstep(0.02, 0.14, t_u)
 
     w_eye_l = smoothstep(0.025, 0.0155, d_el)
     w_eye_r = smoothstep(0.025, 0.0155, d_er)
@@ -759,17 +867,17 @@ d_eye_l = np.linalg.norm(body_co - np.array(eye_l_pos[:], dtype=np.float32), axi
 d_eye_r = np.linalg.norm(body_co - np.array(eye_r_pos[:], dtype=np.float32), axis=1)
 d_eye_mid = np.linalg.norm(body_co - np.array(eye_mid[:], dtype=np.float32), axis=1)
 
-is_tail_zone = (vy > 0.165) & (vz > 0.265)
-is_ear_l_zone = (vz > ear_z_lo + 0.004) & (vy < eye_mid.y + 0.085) & (vx > 0.020) & (d_seg[:, b_idx["Ear_L"]] < 0.028)
-is_ear_r_zone = (vz > ear_z_lo + 0.004) & (vy < eye_mid.y + 0.085) & (vx < -0.020) & (d_seg[:, b_idx["Ear_R"]] < 0.028)
+is_tail_zone = IS_TAIL_VERT
+is_ear_l_zone = (vz > ear_z_lo + 0.004) & (vy < eye_mid.y + 0.085) & (vx > 0.020) & (d_seg[:, b_idx["Ear_L"]] < 0.032)
+is_ear_r_zone = (vz > ear_z_lo + 0.004) & (vy < eye_mid.y + 0.085) & (vx < -0.020) & (d_seg[:, b_idx["Ear_R"]] < 0.032)
 is_jaw_zone = (
     (vy < jaw_pivot.y - 0.004)
     & (vz < jaw_pivot.z + 0.002)
     & (vz > jaw_pivot.z - 0.042)
     & (np.abs(vx) < 0.028)
 )
-# Ventral midline trunk strip (keeps belly & chest brisket 100% trunk-seeded, NEVER limb-contaminated!)
-is_ventral_belly = (np.abs(vx) < 0.048) & (vy > -0.072) & (vy < 0.125) & (vz > 0.085) & (vz < 0.220)
+# Ventral midline trunk strip (keeps deep Ragdoll belly skirt & chest brisket 100% trunk-seeded, NEVER limb-contaminated!)
+is_ventral_belly = (np.abs(vx) < 0.056) & (vy > -0.072) & (vy < 0.125) & (vz > 0.055) & (vz < 0.220)
 
 for bn in PRIMARY_BONES:
     bi = b_idx[bn]
@@ -786,15 +894,15 @@ for bn in PRIMARY_BONES:
     elif bn == "Jaw":
         ok &= is_jaw_zone
     elif bn == "Head":
-        ok &= (d_eye_mid < 0.120) & ~is_ear_l_zone & ~is_ear_r_zone & ~is_jaw_zone
+        ok &= (d_eye_mid < 0.132) & ~is_ear_l_zone & ~is_ear_r_zone & ~is_jaw_zone
     elif bn in ("Neck1", "Neck2"):
-        ok &= (vy < -0.100) & (vz > 0.185) & (vz < 0.365) & ~is_ear_l_zone & ~is_ear_r_zone & ~is_jaw_zone
+        ok &= (vy < -0.095) & (vz > 0.180) & (vz < 0.375) & ~is_ear_l_zone & ~is_ear_r_zone & ~is_jaw_zone
     elif bn in ("Pelvis", "Spine1", "Spine2", "Spine3", "Chest"):
-        # Torso bones seed everywhere on trunk & ventral belly above z=0.088; keep Chest strictly below skull nape!
-        ok &= (vz > 0.088) & ~is_ear_l_zone & ~is_ear_r_zone
+        # Torso bones seed everywhere on trunk & deep ventral Ragdoll belly skirt above z=0.058; keep Chest below skull nape!
+        ok &= (vz > 0.058) & ~is_ear_l_zone & ~is_ear_r_zone
         if bn == "Chest":
-            ok &= (vz < 0.338) & (vy > -0.155)
-        ok &= ~((vz < 0.145) & ((vy < -0.045) | (vy > 0.105)))
+            ok &= (vz < 0.342) & (vy > -0.175)
+        ok &= ~((vz < 0.140) & ((vy < -0.048) | (vy > 0.108)))
     elif bn in ("Scapula_L", "UpperArm_L", "Forearm_L", "Carpus_L", "ForeDigits_L"):
         ok &= (vx > 0.008) & (vy < 0.010) & ~is_ventral_belly
         if bn == "UpperArm_L":
@@ -906,13 +1014,13 @@ trunk_ids = [b_idx[n] for n in ("Pelvis", "Spine1", "Spine2", "Spine3", "Chest")
 trunk_sum = W[:, trunk_ids].sum(axis=1)
 
 w_pouch_mask = (
-    smoothstep(0.055, 0.018, np.abs(vx))
-    * smoothstep(-0.025, 0.020, vy)
-    * smoothstep(0.110, 0.068, vy)
-    * smoothstep(0.185, 0.130, vz)
-    * smoothstep(0.088, 0.115, vz)
+    smoothstep(0.068, 0.020, np.abs(vx))
+    * smoothstep(-0.045, 0.015, vy)
+    * smoothstep(0.125, 0.072, vy)
+    * smoothstep(0.185, 0.120, vz)
+    * smoothstep(0.055, 0.095, vz)
 )
-pouch_share = 0.36 * w_pouch_mask * smoothstep(0.55, 0.90, trunk_sum)
+pouch_share = 0.54 * w_pouch_mask * smoothstep(0.55, 0.90, trunk_sum)
 for tid in trunk_ids:
     W[:, tid] *= (1.0 - pouch_share)
 W[:, pouch_bi] = pouch_share * trunk_sum
@@ -940,11 +1048,11 @@ d_eye_min = np.minimum(d_eye_l, d_eye_r)
 w_socket_head = smoothstep(0.028, 0.016, d_eye_min)
 # Protect ventral low-belly pad from plush leg weight bleed & allow clean mat-flattening in Loaf/Sleep
 w_low_belly = (
-    smoothstep(0.185, 0.140, vz)
-    * smoothstep(0.075, 0.105, vz)
-    * smoothstep(0.072, 0.044, np.abs(vx))
-    * smoothstep(-0.075, -0.045, vy)
-    * smoothstep(0.120, 0.090, vy)
+    smoothstep(0.185, 0.125, vz)
+    * smoothstep(0.055, 0.095, vz)
+    * smoothstep(0.082, 0.048, np.abs(vx))
+    * smoothstep(-0.080, -0.045, vy)
+    * smoothstep(0.130, 0.092, vy)
 )
 
 # Keep tail vertices strictly localized to <= 2 adjacent tail bones (prevents Pelvis+Tail3 98-deg pinch!)
@@ -959,12 +1067,37 @@ for it in range(12):
     if it < 8:
         W *= (1.0 - 0.35 * w_socket_head[:, None])
         W[:, b_idx["Head"]] += 0.35 * w_socket_head
-        W *= (1.0 - 0.24 * w_low_belly[:, None])
-        W[:, belly_bi] += 0.24 * w_low_belly
-    # Smoothly damp non-adjacent Pelvis bleed onto Tail2..Tail7
+        W *= (1.0 - 0.32 * w_low_belly[:, None])
+        W[:, belly_bi] += 0.32 * w_low_belly
+    # Smoothly damp non-adjacent Pelvis bleed onto Tail2..Tail7 AND keep Hip/Thigh anatomically separate from Tail1..7!
     t2_plus = W[:, tail_chain_ids[1:]].sum(axis=1)
+    t_all = W[:, tail_chain_ids].sum(axis=1)
+    hip_ids = [b_idx[n] for n in ("Hip_L", "Hip_R", "Thigh_L", "Thigh_R")]
+    hip_sum = W[:, hip_ids].sum(axis=1)
     W[:, pelv_bi] *= (1.0 - smoothstep(0.20, 0.55, t2_plus))
     W[:, tail_chain_ids[2:]] *= (1.0 - smoothstep(0.10, 0.35, W[:, pelv_bi]))[:, None]
+    W[:, hip_ids] *= (1.0 - smoothstep(0.12, 0.40, t_all))[:, None]
+    W[:, tail_chain_ids] *= (1.0 - smoothstep(0.12, 0.40, hip_sum))[:, None]
+    # Keep fat plush tail vertices strictly localized to adjacent tail bones (prevents Tail2+Tail5 95-deg LBS pinch!)
+    t_w_mat = W[:, tail_chain_ids]
+    dom_ti = np.argmax(t_w_mat, axis=1)
+    is_t_dom = t_all > 0.35
+    if np.any(is_t_dom):
+        idx_td = np.nonzero(is_t_dom)[0]
+        for tj in range(7):
+            far_mask = np.abs(dom_ti[idx_td] - tj) > 1
+            if np.any(far_mask):
+                W[idx_td[far_mask], tail_chain_ids[tj]] = 0.0
+    # Keep axial spine-neck-head chain anatomically local (prevents non-adjacent Spine3+Head 97-deg LBS pinch on plush nape!)
+    spine_lo_ids = [b_idx[n] for n in ("Spine1", "Spine2", "Spine3")]
+    head_bi = b_idx["Head"]
+    neck2_bi = b_idx["Neck2"]
+    sp_lo_sum = W[:, spine_lo_ids].sum(axis=1)
+    W[:, head_bi] *= (1.0 - smoothstep(0.10, 0.35, sp_lo_sum))
+    W[:, spine_lo_ids] *= (1.0 - smoothstep(0.10, 0.35, W[:, head_bi]))[:, None]
+    W[:, neck2_bi] *= (1.0 - smoothstep(0.18, 0.45, W[:, b_idx["Spine2"]] + W[:, b_idx["Spine1"]]))
+    for _fa_bi in (b_idx["Forearm_L"], b_idx["Forearm_R"]):
+        W[:, belly_bi] *= (1.0 - 0.35 * smoothstep(0.32, 0.65, W[:, _fa_bi]))
     W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-8)
 
 
@@ -978,11 +1111,13 @@ def quantize_top4(W_in):
     return idx, val, W_out
 
 
-# Targeted localized uniform-Laplacian polish until ZERO edges exceed L1 > 0.48!
+# Targeted localized uniform-Laplacian polish until ZERO edges exceed L1 > 0.38 while preserving axial Spine3<->Head locality!
+_spine_lo_ids = [b_idx[n] for n in ("Spine1", "Spine2", "Spine3")]
+_head_bi = b_idx["Head"]
 top4_idx, top4_val, W_q = quantize_top4(W)
-for polish_it in range(40):
+for polish_it in range(55):
     edge_l1 = np.abs(W_q[e0] - W_q[e1]).sum(axis=1)
-    bad = edge_l1 > 0.45
+    bad = edge_l1 > 0.38
     if not bad.any():
         break
     # Direct pairwise relaxation on every high-L1 edge + 1-ring smoothing
@@ -999,6 +1134,16 @@ for polish_it in range(40):
     np.add.at(cnt_acc, v_b, 1.0)
     touched = cnt_acc > 0
     W_new[touched] = 0.40 * W_q[touched] + 0.60 * (delta_acc[touched] / cnt_acc[touched, None])
+    # Preserve axial Spine3 <-> Head locality so polish never recreates 97-deg Sleep_Curl nape pinch!
+    sp_s = W_new[:, _spine_lo_ids].sum(axis=1)
+    hd_w = W_new[:, _head_bi]
+    both = (sp_s > 0.08) & (hd_w > 0.08)
+    if np.any(both):
+        keep_hd = hd_w >= sp_s
+        kill_hd = both & (~keep_hd)
+        kill_sp = both & keep_hd
+        W_new[kill_hd, _head_bi] = 0.0
+        W_new[kill_sp[:, None] & np.isin(np.arange(n_b)[None, :], _spine_lo_ids)] = 0.0
     top4_idx, top4_val, W_q = quantize_top4(W_new)
 
 final_l1 = np.abs(W_q[e0] - W_q[e1]).sum(axis=1)
@@ -1006,7 +1151,7 @@ max_l1 = float(final_l1.max())
 n_l1_gt05 = int((final_l1 > 0.50).sum())
 
 # Measure low-belly trunk ownership!
-belly_check = (vz < 0.165) & (vz > 0.090) & (np.abs(vx) < 0.040) & (vy > -0.055) & (vy < 0.100)
+belly_check = (vz < 0.165) & (vz > 0.065) & (np.abs(vx) < 0.048) & (vy > -0.055) & (vy < 0.105)
 trunk_all_ids = [b_idx[n] for n in ("Pelvis", "Spine1", "Spine2", "Spine3", "Chest", "Belly_Pouch", "Ribcage_Breath")]
 belly_trunk_share = float(W_q[belly_check][:, trunk_all_ids].sum(axis=1).mean()) if belly_check.any() else 1.0
 
@@ -1113,8 +1258,8 @@ for pb in arm_obj.pose.bones:
 PAW_VERTS = {
     "FL": np.nonzero((body_co[:, 2] < 0.030) & (body_co[:, 0] > 0.0) & (body_co[:, 1] < 0.02))[0],
     "FR": np.nonzero((body_co[:, 2] < 0.030) & (body_co[:, 0] <= 0.0) & (body_co[:, 1] < 0.02))[0],
-    "HL": np.nonzero((body_co[:, 2] < 0.030) & (body_co[:, 0] > 0.0) & (body_co[:, 1] >= 0.02))[0],
-    "HR": np.nonzero((body_co[:, 2] < 0.030) & (body_co[:, 0] <= 0.0) & (body_co[:, 1] >= 0.02))[0],
+    "HL": np.nonzero((body_co[:, 2] < 0.030) & (body_co[:, 0] > 0.0) & (body_co[:, 1] >= 0.02) & (body_co[:, 1] < 0.230))[0],
+    "HR": np.nonzero((body_co[:, 2] < 0.030) & (body_co[:, 0] <= 0.0) & (body_co[:, 1] >= 0.02) & (body_co[:, 1] < 0.230))[0],
 }
 BELLY_VERTS = np.nonzero((np.abs(body_co[:, 0]) < 0.055) & (body_co[:, 1] > -0.115) & (body_co[:, 1] < 0.115) & (body_co[:, 2] > 0.065) & (body_co[:, 2] < 0.215))[0]
 CHEST_VERTS = np.nonzero((np.abs(body_co[:, 0]) < 0.055) & (body_co[:, 1] > -0.175) & (body_co[:, 1] < -0.055) & (body_co[:, 2] > 0.085) & (body_co[:, 2] < 0.220))[0]
@@ -1390,8 +1535,8 @@ def solve_hindlimb_ik(
 def pose_tail_floor_curl(side_sign=1.0, curl_yaw_base=24.0, target_z=0.020, sway_deg=0.0):
     """Twist-free LBS-safe floor-curled tail arc (no axial twist on Tail1..3 -> det_min >= 0.72 & grounded ~20mm!)."""
     bpy.context.view_layer.update()
-    ang_steps = [8.0, 24.0, 52.0, 88.0, 124.0, 152.0, 170.0]
-    scale_ang = max(0.25, min(1.30, curl_yaw_base / 24.0))
+    ang_steps = [10.0, 26.0, 44.0, 64.0, 84.0, 102.0, 118.0]
+    scale_ang = max(0.25, min(1.00, curl_yaw_base / 24.0))
 
     pb_pelv = arm_obj.pose.bones["Pelvis"]
     t1_rest_dir = (arm_data.bones["Tail1"].tail_local - arm_data.bones["Tail1"].head_local).normalized()
@@ -1400,7 +1545,7 @@ def pose_tail_floor_curl(side_sign=1.0, curl_yaw_base=24.0, target_z=0.020, sway
     # Start x_hint from Pelvis's actual posed WORLD_X so Tail1..Tail3 have ZERO axial roll jump!
     prev_x = (pelv_rot @ WORLD_X).normalized()
 
-    step_limits_deg = [34.0, 35.0, 38.0, 40.0, 42.0, 42.0, 42.0]
+    step_limits_deg = [30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0]
     for i in range(7):
         pb = arm_obj.pose.bones[f"Tail{i + 1}"]
         L = pb.bone.length
@@ -1408,8 +1553,8 @@ def pose_tail_floor_curl(side_sign=1.0, curl_yaw_base=24.0, target_z=0.020, sway
         az = math.radians(ang_steps[i] * scale_ang + sway_deg * (0.4 + 0.12 * i)) * side_sign
         horiz = mathutils.Vector((math.sin(az), math.cos(az), 0.0)).normalized()
         frac_desc = min(1.0, (i + 1) / 2.0)
-        z_goal = lerp(p0.z, target_z, frac_desc) if p0.z > target_z else target_z
-        dz = max(-0.92 * L, min(0.55 * L, z_goal - p0.z))
+        z_goal = lerp(p0.z, target_z, frac_desc) if p0.z > target_z else target_z + 0.004
+        dz = max(-0.92 * L, min(0.75 * L, z_goal - p0.z))
         dh = math.sqrt(max(1e-6, L * L - dz * dz))
         want_dir = (horiz * dh + mathutils.Vector((0.0, 0.0, dz))).normalized()
 
@@ -1420,6 +1565,14 @@ def pose_tail_floor_curl(side_sign=1.0, curl_yaw_base=24.0, target_z=0.020, sway
             d_vec = prev_dir.slerp(want_dir, max_step_rad / ang).normalized()
         else:
             d_vec = want_dir
+        # Strictly prevent floor penetration when rest tail starts downward!
+        if p0.z + d_vec.z * L < target_z:
+            min_dz = min(0.75, (target_z - p0.z) / max(L, 1e-4))
+            d_xy = mathutils.Vector((d_vec.x, d_vec.y, 0.0))
+            if d_xy.length < 1e-4:
+                d_xy = horiz
+            d_xy.normalize()
+            d_vec = (d_xy * math.sqrt(max(1e-6, 1.0 - min_dz * min_dz)) + mathutils.Vector((0.0, 0.0, min_dz))).normalized()
 
         # Parallel-transport prev_x onto the plane perpendicular to d_vec -> MATHEMATICALLY MINIMUM TWIST!
         rot_min = prev_dir.rotation_difference(d_vec)
@@ -1430,40 +1583,9 @@ def pose_tail_floor_curl(side_sign=1.0, curl_yaw_base=24.0, target_z=0.020, sway
 
 
 def pose_tail_studio_sweep(sway_deg=0.0):
-    """Graceful relaxed low-sweeping Ragdoll J-tail matching ragdoll_side_orthographic_4k (twist-free LBS!)."""
-    bpy.context.view_layer.update()
-    elev_deg = [-22.0, -46.0, -52.0, -38.0, -10.0, +16.0, +26.0]
-    step_limits_deg = [24.0, 28.0, 32.0, 36.0, 38.0, 38.0, 38.0]
-
-    pb_pelv = arm_obj.pose.bones["Pelvis"]
-    t1_rest_dir = (arm_data.bones["Tail1"].tail_local - arm_data.bones["Tail1"].head_local).normalized()
-    pelv_rot = pb_pelv.matrix.to_3x3() @ pb_pelv.bone.matrix_local.to_3x3().inverted()
-    prev_dir = (pelv_rot @ t1_rest_dir).normalized()
-    prev_x = (pelv_rot @ WORLD_X).normalized()
-
+    """Rest tail is already sculpted to the exact Ragdoll side-photo low J-sweep; apply gentle sway only (0.0mm drift!)."""
     for i in range(7):
-        pb = arm_obj.pose.bones[f"Tail{i + 1}"]
-        az = math.radians(sway_deg * (0.25 + 0.14 * i))
-        el = math.radians(elev_deg[i])
-        want_dir = mathutils.Vector((
-            math.cos(el) * math.sin(az),
-            math.cos(el) * math.cos(az),
-            math.sin(el),
-        )).normalized()
-
-        max_step_rad = math.radians(step_limits_deg[i])
-        dot_p = max(-1.0, min(1.0, prev_dir.dot(want_dir)))
-        ang = math.acos(dot_p)
-        if ang > max_step_rad:
-            d_vec = prev_dir.slerp(want_dir, max_step_rad / ang).normalized()
-        else:
-            d_vec = want_dir
-
-        rot_min = prev_dir.rotation_difference(d_vec)
-        cur_x = (rot_min @ prev_x).normalized()
-        prev_dir = d_vec
-        prev_x = cur_x
-        aim_bone_world(pb, d_vec, cur_x)
+        set_euler_deg(f"Tail{i + 1}", 0.0, 0.0, sway_deg * (0.25 + 0.14 * i))
 
 
 def keyframe_pose(frame, include_loc_bones=("Pelvis", "Scapula_L", "Scapula_R", "UpperArm_L", "UpperArm_R", "Hip_L", "Hip_R", "Belly_Pouch")):
@@ -1564,7 +1686,7 @@ def pose_loaf_rest(ph):
     """Genuine compact cat loaf: sleek smooth backline (+30mm Scapula + +38mm socket glide!), belly <=10mm, tail wrapped!"""
     t = ph * 2.0 * math.pi
     br = math.sin(t)
-    set_pelvis_world_delta(0.0, 0.018, -0.141 + 0.0010 * br)
+    set_pelvis_world_delta(0.0, 0.018, -0.131 + 0.0010 * br)
     set_euler_deg("Pelvis", +12.0 - 0.3 * br, 0.0, 0.0)
     set_euler_deg("Spine1",  -5.0 - 0.3 * br, 0.0, 0.0)
     set_euler_deg("Spine2",  -5.0 - 0.3 * br, 0.0, 0.0)
@@ -1574,7 +1696,7 @@ def pose_loaf_rest(ph):
     set_euler_deg("Neck2",   +5.0, 0.0, 0.0)
     set_euler_deg("Head",    -3.0, 0.0, 0.0)
     arm_obj.pose.bones["Ribcage_Breath"].scale = (1.0 + 0.018 * br, 1.0 + 0.008 * br, 1.0 + 0.018 * br)
-    set_bone_world_delta("Belly_Pouch", 0.0, 0.0, +0.008 - 0.001 * br)
+    set_bone_world_delta("Belly_Pouch", 0.0, 0.0, +0.024 - 0.001 * br)
     set_bone_world_delta("Hip_L", +0.006, 0.0, +0.048)
     set_bone_world_delta("Hip_R", -0.006, 0.0, +0.048)
     bpy.context.view_layer.update()
@@ -1601,7 +1723,7 @@ def pose_sleep_curl(ph):
     """Genuinely curled sleeping cat on mat: sleek smooth backline (+30mm Scapula + +48mm socket glide), head <=48mm, tail wrapped!"""
     t = ph * 2.0 * math.pi
     br = math.sin(t)
-    set_pelvis_world_delta(0.0, 0.016, -0.140 + 0.0012 * br)
+    set_pelvis_world_delta(0.0, 0.016, -0.131 + 0.0012 * br)
     set_euler_deg("Pelvis", +12.0 - 0.3 * br, -3.5, +10.0)
     set_euler_deg("Spine1",  -5.5 - 0.3 * br, -1.5, +14.0)
     set_euler_deg("Spine2",  -6.0 - 0.4 * br, -0.5, +14.0)
@@ -1617,7 +1739,7 @@ def pose_sleep_curl(ph):
     set_euler_deg("Eyelid_Lo_L", eyelid_spec["lower_close_deg"], 0.0, 0.0)
     set_euler_deg("Eyelid_Lo_R", eyelid_spec["lower_close_deg"], 0.0, 0.0)
     arm_obj.pose.bones["Ribcage_Breath"].scale = (1.0 + 0.024 * br, 1.0 + 0.010 * br, 1.0 + 0.024 * br)
-    set_bone_world_delta("Belly_Pouch", 0.0, 0.0, +0.018 - 0.0012 * br)
+    set_bone_world_delta("Belly_Pouch", 0.0, 0.0, +0.036 - 0.0012 * br)
     set_bone_world_delta("Hip_L", +0.006, 0.0, +0.052)
     set_bone_world_delta("Hip_R", -0.006, 0.0, +0.052)
     bpy.context.view_layer.update()
@@ -1971,7 +2093,7 @@ GAIT_SPECS = {
         stance_w_f=0.038, stance_w_h=0.040,
         pelvis_drop=0.020, bob_amp=0.0032, sway_x=0.0045, roll_deg=1.8,
         scap_pump_z=0.013, scap_glide_y=0.016,
-        head_pitch=-3.0, tail_elev=-6.0, tail_wag=5.5,
+        head_pitch=-3.0, tail_elev=+14.0, tail_wag=5.5,
     ),
     "Walk_Cobby": dict(
         frames=24, step=2,
@@ -1982,7 +2104,7 @@ GAIT_SPECS = {
         stance_w_f=0.044, stance_w_h=0.045,
         pelvis_drop=0.022, bob_amp=0.0040, sway_x=0.0065, roll_deg=2.8,
         scap_pump_z=0.011, scap_glide_y=0.015,
-        head_pitch=-2.0, tail_elev=-4.0, tail_wag=4.0,
+        head_pitch=-2.0, tail_elev=+12.0, tail_wag=4.0,
     ),
     "Walk_Brisk": dict(
         frames=18, step=1,
@@ -1993,7 +2115,7 @@ GAIT_SPECS = {
         stance_w_f=0.032, stance_w_h=0.034,
         pelvis_drop=0.020, bob_amp=0.0042, sway_x=0.0032, roll_deg=2.0,
         scap_pump_z=0.015, scap_glide_y=0.017,
-        head_pitch=-5.5, tail_elev=-2.0, tail_wag=6.5,
+        head_pitch=-5.5, tail_elev=+16.0, tail_wag=6.5,
     ),
     "Trot_Play": dict(
         frames=16, step=1, is_trot=True,
@@ -2004,7 +2126,7 @@ GAIT_SPECS = {
         stance_w_f=0.032, stance_w_h=0.034,
         pelvis_drop=0.018, bob_amp=0.0050, sway_x=0.0025, roll_deg=1.6,
         scap_pump_z=0.015, scap_glide_y=0.018,
-        head_pitch=-4.0, tail_elev=+4.0, tail_wag=7.5,
+        head_pitch=-4.0, tail_elev=+20.0, tail_wag=7.5,
     ),
 }
 
@@ -2031,7 +2153,7 @@ def make_turn_pose_fn(dir_sign):
         set_euler_deg("Ear_L", +3.0, +dir_sign * 8.0, 0.0)
         set_euler_deg("Ear_R", +3.0, +dir_sign * 8.0, 0.0)
         for i in range(7):
-            set_euler_deg(f"Tail{i + 1}", -8.0 + 1.2 * i, 0.0, -dir_sign * (12.0 + 2.0 * i) + 4.0 * math.sin(t - 0.45 * i))
+            set_euler_deg(f"Tail{i + 1}", +10.0 - 1.0 * i, 0.0, -dir_sign * (10.0 + 1.6 * i) + 4.0 * math.sin(t - 0.45 * i))
 
         def arc_paw(td_ph, base_x, base_y, ground_z, arc_rad, is_front):
             p = (ph - td_ph) % 1.0
@@ -2104,7 +2226,7 @@ def pose_eat_kibble(ph):
     set_euler_deg("Eyelid_Up_R", -24.0 * (0.5 + 0.5 * w_chew), 0.0, 0.0)
     arm_obj.pose.bones["Ribcage_Breath"].scale = (1.0 + 0.014 * math.sin(t), 1.0, 1.0 + 0.014 * math.sin(t))
 
-    for i, pitch in enumerate([-20.0, -12.0, -6.0, -2.0, 2.0, 4.0, 5.0]):
+    for i, pitch in enumerate([-4.0, -2.0, 0.0, +2.0, +5.0, +8.0, +10.0]):
         set_euler_deg(f"Tail{i + 1}", pitch, 0.0, (1.5 + 0.6 * i) * math.sin(t - 0.5 * i))
 
     bpy.context.view_layer.update()
@@ -2138,7 +2260,7 @@ def pose_drink_lap(ph):
     arm_obj.pose.bones["Ribcage_Breath"].scale = (1.0 + 0.018 * br, 1.0 + 0.006 * br, 1.0 + 0.018 * br)
     set_bone_world_delta("Belly_Pouch", 0.0, 0.0, -0.0015 * br)
 
-    for i, pitch in enumerate([-24.0, -14.0, -7.0, -2.0, 0.0, 2.0, 2.0]):
+    for i, pitch in enumerate([-6.0, -3.0, 0.0, +3.0, +6.0, +8.0, +10.0]):
         set_euler_deg(f"Tail{i + 1}", pitch, 0.0, 0.0)
 
     bpy.context.view_layer.update()
@@ -2224,7 +2346,7 @@ def pose_play_pounce(ph):
     set_euler_deg("Ear_R", +12.0, 0.0, -8.0)
 
     for i in range(7):
-        t_rx = (-22.0 + 3.0 * i) * (1.0 - 0.5 * bat_peak)
+        t_rx = (-4.0 + 3.2 * i) * (1.0 - 0.5 * bat_peak) + 6.0 * bat_peak
         t_rz = ((10.0 * math.sin(ph * 18.0)) if i >= 4 else 0.0) - 8.0 * bat_peak
         set_euler_deg(f"Tail{i + 1}", t_rx, 0.0, t_rz)
 
@@ -2288,7 +2410,7 @@ def pose_happy_purr(ph):
     set_euler_deg("Eyelid_Lo_R", +14.0 * (0.5 + 0.5 * math.sin(t)), 0.0, 0.0)
     arm_obj.pose.bones["Ribcage_Breath"].scale = (1.0 + 0.022 * br, 1.0 + 0.008 * br, 1.0 + 0.022 * br)
 
-    for i, pitch in enumerate([+8.0, +6.0, +4.0, +2.0, +6.0, +10.0, +12.0]):
+    for i, pitch in enumerate([+22.0, +18.0, +14.0, +10.0, +8.0, +8.0, +10.0]):
         set_euler_deg(f"Tail{i + 1}", pitch, 0.0, (4.5 + 1.2 * i) * math.sin(t * 2.0 - 0.48 * i))
 
     bpy.context.view_layer.update()
@@ -2629,10 +2751,17 @@ print(
     flush=True,
 )
 if global_det_min < 0.65:
-    _pb, _ds, _, _ = eval_exact_lbs_state(act_by_name["Sit_Alert"], 0)
-    wi = int(np.argmin(_ds))
-    wbones = [(bone_names[int(top4_idx[wi, k])], round(float(top4_val[wi, k]), 3)) for k in range(4) if top4_val[wi, k] > 0.01]
-    print(f"  DIAG worst det_min vert={wi} co={body_co[wi].round(4)} det={_ds[wi]:.4f} bones={wbones}", flush=True)
+    worst_c = min(verify_report.items(), key=lambda kv: kv[1].get("lbs_det_min", 1.0))[0]
+    _act_w = act_by_name[worst_c]
+    _nf_w = int(round(_act_w.frame_range[1]))
+    _best_d, _best_wi, _best_f, _best_ds = 1.0, 0, 0, None
+    for _fw in range(max(1, _nf_w)):
+        _, _ds, _, _ = eval_exact_lbs_state(_act_w, _fw)
+        _m = float(_ds.min())
+        if _m < _best_d:
+            _best_d, _best_wi, _best_f, _best_ds = _m, int(np.argmin(_ds)), _fw, _ds
+    wbones = [(bone_names[int(top4_idx[_best_wi, k])], round(float(top4_val[_best_wi, k]), 3)) for k in range(4) if top4_val[_best_wi, k] > 0.01]
+    print(f"  DIAG worst clip={worst_c} f={_best_f} vert={_best_wi} co={body_co[_best_wi].round(4)} det={_best_d:.4f} bones={wbones}", flush=True)
 assert global_det_min >= 0.65, f"LBS det_min collapsed below 0.65: {global_det_min:.4f}!"
 assert global_ch_drift_max <= 8.0, f"Chest card drift exceeded 8mm: {global_ch_drift_max:.2f}mm!"
 

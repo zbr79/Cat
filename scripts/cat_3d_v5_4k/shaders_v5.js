@@ -562,25 +562,25 @@
            vec3 N_caustic = normalize(mix(vec3(0.0, 0.0, 1.0), vec3(-dir2, 0.52), 0.78));
            vec3 L_refr = refract(-L_loc, N_dome, 1.0 / max(uIOR, 1.01));
            float causticDot = clamp(dot(N_caustic, -L_refr), 1e-4, 1.0);
-           float collarette = 0.62 + 0.78 * exp(-pow((radFrac - 0.38) / 0.24, 2.0));
-           float causticBand = pow(causticDot, 2.2) * collarette * smoothstep(0.0, 0.20, radFrac) * 1.45;
-           float wrapDiff = clamp((dot(N_caustic, L_loc) + 0.48) / 1.48, 0.0, 1.0);
+           float collarette = 0.54 + 0.72 * exp(-pow((radFrac - 0.38) / 0.24, 2.0));
+           float causticBand = pow(causticDot, 2.3) * collarette * smoothstep(0.0, 0.20, radFrac) * 0.92;
+           float wrapDiff = clamp((dot(N_caustic, L_loc) + 0.42) / 1.42, 0.0, 1.0);
 
-           // 5. Gentle realistic upper-eyelid shadow across top ~22% (keeps bright sky-blue lower crescent luminous!)
-           float upperShadow = smoothstep(uLidUpper - 0.32, uLidUpper + 0.08, pBase.y);
-           float lowerShadow = smoothstep(uLidLower + 0.16, uLidLower - 0.06, pBase.y);
-           float lidAO = (1.0 - 0.38 * upperShadow) * (1.0 - 0.12 * lowerShadow);
-           lidAO *= mix(1.0, 0.78, smoothstep(0.76, 1.08, abs(pBase.x)));
+           // 5. Calm realistic Ragdoll upper-eyelid shadow across top ~28% matching ragdoll_front_orthographic_4k
+           float upperShadow = smoothstep(uLidUpper - 0.38, uLidUpper + 0.04, pBase.y);
+           float lowerShadow = 1.0 - smoothstep(uLidLower - 0.06, uLidLower + 0.16, pBase.y);
+           float lidAO = (1.0 - 0.62 * upperShadow) * (1.0 - 0.14 * lowerShadow);
+           lidAO *= mix(1.0, 0.74, smoothstep(0.74, 1.06, abs(pBase.x)));
 
-           // 6. Crisp dark navy-slate outer limbal ring + subtle sphincter lip + sclera
-           float pupilLipAO = smoothstep(0.0, 0.065, sdP);
-           float limbusMask = smoothstep(0.80, 0.95, r) * (1.0 - smoothstep(0.99, 1.06, r));
+           // 6. Rich dark navy-slate outer limbal ring + subtle sphincter lip + sclera
+           float pupilLipAO = smoothstep(0.0, 0.075, sdP);
+           float limbusMask = smoothstep(0.76, 0.93, r) * (1.0 - smoothstep(0.99, 1.06, r));
            float irisMask = 1.0 - smoothstep(0.97, 1.04, r);
-           vec3 scleraCol = vec3(0.56, 0.54, 0.50) * mix(0.68, 1.0, smoothstep(1.05, 1.32, r));
+           vec3 scleraCol = vec3(0.46, 0.44, 0.40) * mix(0.62, 1.0, smoothstep(1.05, 1.32, r));
 
-           vec3 irisLit = irisAlbedo * (uAmbientColor * 1.32 + vec3(0.22, 0.24, 0.26) + uKeyColor * (wrapDiff * 0.88 + causticBand));
-           irisLit *= mix(0.78, 1.0, pupilLipAO);
-           irisLit = mix(irisLit, uLimbusTint * (uAmbientColor * 0.65 + uKeyColor * 0.24), limbusMask * 0.86);
+           vec3 irisLit = irisAlbedo * (uAmbientColor * 0.96 + uKeyColor * (wrapDiff * 0.64 + causticBand));
+           irisLit *= mix(0.72, 1.0, pupilLipAO);
+           irisLit = mix(irisLit, uLimbusTint * (uAmbientColor * 0.45 + uKeyColor * 0.18), limbusMask * 0.90);
 
            // 7. Deep black pupil cavity + subtle dim-light tapetum glint
            float retroAlign = pow(clamp(dot(V_w, L_w), 1e-4, 1.0), 22.0);
@@ -1104,8 +1104,8 @@
          float hp = pow(max(uShellH, 0.001), uBendPower);
          float shear = uCombShear * min(flowMag, 1.0);
          float puffBoost = 1.0 + uTailPuff * smoothstep(-0.18, -0.35, position.z) * 0.65;
-         float earVelvet = 1.0 - smoothstep(0.08, 0.38, vEarSss) * 0.90;
-         float localLen = vFurLen * mix(0.45, 1.0, groomV.b) * 0.0076 * uFurScale * puffBoost * earVelvet;
+         float earVelvet = 1.0 - smoothstep(0.02, 0.16, vEarSss) * 0.96;
+         float localLen = vFurLen * mix(0.45, 1.0, groomV.b) * 0.0132 * uFurScale * puffBoost * earVelvet;
 
          vec3 rawDir = wnFur + combW * (hp * shear) + swayTan;
          vec3 extDir = normalize(rawDir);
