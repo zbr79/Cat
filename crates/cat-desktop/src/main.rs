@@ -190,9 +190,9 @@ fn render_hero_shot(
     world.visual.head_roll = 0.0;
     world.visual.eye_yaw = shot.eye_yaw;
     world.visual.eye_pitch = 0.0;
-    world.visual.eyelid_open = 0.80;
-    world.visual.eyelid_up_l = -0.25;
-    world.visual.eyelid_up_r = -0.25;
+    world.visual.eyelid_open = 0.90;
+    world.visual.eyelid_up_l = -0.05;
+    world.visual.eyelid_up_r = -0.05;
     world.visual.eyelid_lo_l = 0.04;
     world.visual.eyelid_lo_r = 0.04;
     world.visual.pupil_dilation = 0.60;

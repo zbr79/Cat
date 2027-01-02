@@ -1141,9 +1141,13 @@ fn read_optional_extra_vec3(
     default_val: [f32; 3],
     vcount: usize,
 ) -> Result<Vec<[f32; 3]>, String> {
-    let found = prim.attributes().find(
-        |(sem, _)| matches!(sem, gltf::Semantic::Extras(n) if n.eq_ignore_ascii_case(attr_name)),
-    );
+    let trimmed = attr_name.trim_start_matches('_');
+    let found = prim.attributes().find(|(sem, _)| {
+        matches!(
+            sem,
+            gltf::Semantic::Extras(n) if n.trim_start_matches('_').eq_ignore_ascii_case(trimmed)
+        )
+    });
     match found {
         Some((_, acc)) => read_vec3_accessor(&acc, buffers, attr_name),
         None => Ok(vec![default_val; vcount]),

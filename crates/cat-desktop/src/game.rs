@@ -209,9 +209,9 @@ pub struct CatVisualRenderState {
 impl Default for CatVisualRenderState {
     fn default() -> Self {
         Self {
-            eyelid_open: 0.80,
-            eyelid_up_l: -0.28,
-            eyelid_up_r: -0.28,
+            eyelid_open: 0.90,
+            eyelid_up_l: -0.05,
+            eyelid_up_r: -0.05,
             eyelid_lo_l: 0.05,
             eyelid_lo_r: 0.05,
             blink_mode: BlinkMode::Normal,
@@ -1131,13 +1131,13 @@ impl GameWorld {
         {
             1.0
         } else {
-            0.91
+            0.96
         };
         let left_lid_open = (cat.eyelid_up_l.clamp(0.0, 1.0) * calm_scale).clamp(0.0, 1.0);
         let right_lid_open = (cat.eyelid_up_r.clamp(0.0, 1.0) * calm_scale).clamp(0.0, 1.0);
         self.visual.eyelid_open = (cat.eyelid_open.clamp(0.0, 1.0) * calm_scale).clamp(0.0, 1.0);
-        self.visual.eyelid_up_l = (-0.06 - 1.12 * (1.0 - left_lid_open)).clamp(-1.22, 0.06);
-        self.visual.eyelid_up_r = (-0.06 - 1.12 * (1.0 - right_lid_open)).clamp(-1.22, 0.06);
+        self.visual.eyelid_up_l = (-0.02 - 1.12 * (1.0 - left_lid_open)).clamp(-1.22, 0.06);
+        self.visual.eyelid_up_r = (-0.02 - 1.12 * (1.0 - right_lid_open)).clamp(-1.22, 0.06);
         self.visual.eyelid_lo_l = (cat.eyelid_lo_l * 1.15).clamp(0.03, 0.46);
         self.visual.eyelid_lo_r = (cat.eyelid_lo_r * 1.15).clamp(0.03, 0.46);
         self.visual.blink_mode = cat.blink_mode;
