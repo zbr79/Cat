@@ -209,13 +209,13 @@ pub struct CatVisualRenderState {
 impl Default for CatVisualRenderState {
     fn default() -> Self {
         Self {
-            eyelid_open: 0.92,
-            eyelid_up_l: -0.06,
-            eyelid_up_r: -0.06,
-            eyelid_lo_l: 0.02,
-            eyelid_lo_r: 0.02,
+            eyelid_open: 0.80,
+            eyelid_up_l: -0.28,
+            eyelid_up_r: -0.28,
+            eyelid_lo_l: 0.05,
+            eyelid_lo_r: 0.05,
             blink_mode: BlinkMode::Normal,
-            pupil_dilation: 0.36,
+            pupil_dilation: 0.60,
             gaze_x: 0.5,
             gaze_y: 0.5,
             eye_yaw: 0.0,
@@ -782,42 +782,42 @@ impl GameWorld {
         match self.time_of_day {
             TimeOfDay::Morning => LightingParams {
                 sun_dir: Vec3::new(2.15, 2.05, 1.15).normalize(),
-                sun_color: Vec3::new(2.55, 2.38, 2.10),
-                sky_color: Vec3::new(0.74, 0.84, 0.96),
-                ground_color: Vec3::new(0.44, 0.33, 0.22),
+                sun_color: Vec3::new(2.26, 2.16, 2.00),
+                sky_color: Vec3::new(0.80, 0.88, 0.98),
+                ground_color: Vec3::new(0.84, 0.78, 0.70),
                 rim_dir: Vec3::new(-1.85, 1.35, -1.35).normalize(),
-                rim_color: Vec3::new(0.76, 0.86, 1.00),
-                lamp_pos: Vec3::new(-1.54, 1.26, -1.16),
+                rim_color: Vec3::new(0.80, 0.88, 1.00),
+                lamp_pos: Vec3::new(2.32, 1.26, -2.18),
                 lamp_intensity: lamp_i,
-                exposure: 1.00,
+                exposure: 0.98,
                 sunbeam_strength: sunbeam.max(0.60),
-                clear_color: linear_clear_rgba([0.62, 0.57, 0.52]),
+                clear_color: linear_clear_rgba([0.74, 0.70, 0.66]),
             },
             TimeOfDay::GoldenSunset => LightingParams {
                 sun_dir: Vec3::new(2.85, 1.10, 0.85).normalize(),
-                sun_color: Vec3::new(3.05, 1.78, 0.95),
-                sky_color: Vec3::new(0.48, 0.54, 0.72),
-                ground_color: Vec3::new(0.48, 0.30, 0.18),
+                sun_color: Vec3::new(2.78, 1.72, 0.98),
+                sky_color: Vec3::new(0.54, 0.60, 0.76),
+                ground_color: Vec3::new(0.68, 0.50, 0.36),
                 rim_dir: Vec3::new(-2.10, 1.15, -1.45).normalize(),
-                rim_color: Vec3::new(1.25, 0.92, 0.58),
-                lamp_pos: Vec3::new(-1.54, 1.26, -1.16),
+                rim_color: Vec3::new(1.18, 0.90, 0.60),
+                lamp_pos: Vec3::new(2.32, 1.26, -2.18),
                 lamp_intensity: lamp_i,
-                exposure: 0.96,
+                exposure: 0.95,
                 sunbeam_strength: sunbeam.max(0.85),
-                clear_color: linear_clear_rgba([0.46, 0.35, 0.28]),
+                clear_color: linear_clear_rgba([0.52, 0.42, 0.34]),
             },
             TimeOfDay::CozyNight => LightingParams {
                 sun_dir: Vec3::new(1.55, 1.65, 1.25).normalize(),
-                sun_color: Vec3::new(1.65, 1.22, 0.76),
-                sky_color: Vec3::new(0.16, 0.22, 0.36),
-                ground_color: Vec3::new(0.22, 0.16, 0.12),
+                sun_color: Vec3::new(1.55, 1.18, 0.76),
+                sky_color: Vec3::new(0.20, 0.26, 0.40),
+                ground_color: Vec3::new(0.32, 0.25, 0.20),
                 rim_dir: Vec3::new(-1.75, 1.50, -1.30).normalize(),
-                rim_color: Vec3::new(0.55, 0.72, 0.98),
-                lamp_pos: Vec3::new(-1.54, 1.26, -1.16),
+                rim_color: Vec3::new(0.58, 0.74, 0.98),
+                lamp_pos: Vec3::new(2.32, 1.26, -2.18),
                 lamp_intensity: lamp_i,
                 exposure: 0.94,
                 sunbeam_strength: 0.0,
-                clear_color: linear_clear_rgba([0.11, 0.13, 0.18]),
+                clear_color: linear_clear_rgba([0.13, 0.15, 0.21]),
             },
         }
     }
@@ -1125,13 +1125,21 @@ impl GameWorld {
         };
         self.visual.head_roll += (pet_roll - self.visual.head_roll) * (dt * 12.0).min(1.0);
 
-        let left_lid_open = cat.eyelid_up_l.clamp(0.0, 1.0);
-        let right_lid_open = cat.eyelid_up_r.clamp(0.0, 1.0);
-        self.visual.eyelid_open = cat.eyelid_open.clamp(0.0, 1.0);
-        self.visual.eyelid_up_l = -1.18 * (1.0 - left_lid_open);
-        self.visual.eyelid_up_r = -1.18 * (1.0 - right_lid_open);
-        self.visual.eyelid_lo_l = (cat.eyelid_lo_l * 1.15).clamp(0.0, 0.46);
-        self.visual.eyelid_lo_r = (cat.eyelid_lo_r * 1.15).clamp(0.0, 0.46);
+        let calm_scale = if cat.overstim_stage >= 2
+            || cat.action == ActionClip::CuriosityFreeze
+            || cat.posture == PostureState::CrouchStalk
+        {
+            1.0
+        } else {
+            0.91
+        };
+        let left_lid_open = (cat.eyelid_up_l.clamp(0.0, 1.0) * calm_scale).clamp(0.0, 1.0);
+        let right_lid_open = (cat.eyelid_up_r.clamp(0.0, 1.0) * calm_scale).clamp(0.0, 1.0);
+        self.visual.eyelid_open = (cat.eyelid_open.clamp(0.0, 1.0) * calm_scale).clamp(0.0, 1.0);
+        self.visual.eyelid_up_l = (-0.06 - 1.12 * (1.0 - left_lid_open)).clamp(-1.22, 0.06);
+        self.visual.eyelid_up_r = (-0.06 - 1.12 * (1.0 - right_lid_open)).clamp(-1.22, 0.06);
+        self.visual.eyelid_lo_l = (cat.eyelid_lo_l * 1.15).clamp(0.03, 0.46);
+        self.visual.eyelid_lo_r = (cat.eyelid_lo_r * 1.15).clamp(0.03, 0.46);
         self.visual.blink_mode = cat.blink_mode;
     }
 

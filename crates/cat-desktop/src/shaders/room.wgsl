@@ -170,7 +170,7 @@ fn eval_cat_contact_ao(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     }
     let belly = u_frame.contact_paws[4];
     let belly_occ = sphere_contact_ao(world_pos, belly.xyz, belly.w, 0.22);
-    let occ = clamp(paw_occ * 0.74 + belly_occ * 0.44, 0.0, 0.84);
+    let occ = clamp(paw_occ * 0.60 + belly_occ * 0.34, 0.0, 0.64);
     return 1.0 - occ * floor_mask;
 }
 
@@ -185,7 +185,8 @@ fn fs_room(in: RoomVertexOut) -> @location(0) vec4<f32> {
     let v = normalize(u_frame.camera_pos.xyz - in.world_pos);
     let l = normalize(u_frame.sun_dir.xyz);
     let n_dot_l = max(dot(n, l), 0.0);
-    let shadow = sample_shadow_pcf(in.light_clip, n_dot_l, in.clip_pos.xy);
+    let shadow_vis = sample_shadow_pcf(in.light_clip, n_dot_l, in.clip_pos.xy);
+    let shadow = mix(0.40, 1.0, shadow_vis);
     let contact_ao = eval_cat_contact_ao(in.world_pos, n);
 
     let beam_center = vec2<f32>(u_frame.exposure_and_sunbeam.y, u_frame.exposure_and_sunbeam.z);
@@ -196,12 +197,12 @@ fn fs_room(in: RoomVertexOut) -> @location(0) vec4<f32> {
     let sunbeam = (1.0 - smoothstep(0.55, 1.05, beam_dist)) * floor_mask * u_frame.exposure_and_sunbeam.w;
 
     let hemi_w = n.y * 0.5 + 0.5;
-    let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, hemi_w) * 0.30;
+    let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, hemi_w) * 0.34;
 
     let h = normalize(l + v);
     let spec_pow = mix(96.0, 8.0, rough);
-    let spec = pow(max(dot(n, h), 0.0), spec_pow) * (1.0 - rough) * 0.24 * shadow * contact_ao;
-    let direct = (u_frame.sun_color.rgb * n_dot_l * shadow) * (1.0 + sunbeam * 0.60);
+    let spec = pow(max(dot(n, h), 0.0), spec_pow) * (1.0 - rough) * 0.22 * shadow_vis * contact_ao;
+    let direct = (u_frame.sun_color.rgb * n_dot_l * shadow) * (1.0 + sunbeam * 0.45);
 
     let lamp_vec = u_frame.lamp_pos_intensity.xyz - in.world_pos;
     let lamp_dist2 = max(dot(lamp_vec, lamp_vec), 0.15);
@@ -209,9 +210,9 @@ fn fs_room(in: RoomVertexOut) -> @location(0) vec4<f32> {
     let lamp_att = u_frame.lamp_pos_intensity.w / (1.0 + lamp_dist2 * 1.15);
     let lamp_col = vec3<f32>(1.0, 0.78, 0.48) * max(dot(n, lamp_l), 0.0) * lamp_att;
 
-    let room_ao = mix(0.72, 1.0, smoothstep(2.6, 0.5, length(in.world_pos.xz))) * contact_ao;
+    let room_ao = mix(0.80, 1.0, smoothstep(3.2, 0.6, length(in.world_pos.xz))) * contact_ao;
 
-    var color = albedo * (ambient * room_ao + direct * mix(0.55, 1.0, contact_ao) + lamp_col * contact_ao)
+    var color = albedo * (ambient * room_ao + direct * mix(0.64, 1.0, contact_ao) + lamp_col * contact_ao)
               + u_frame.sun_color.rgb * spec;
     color = color + albedo * emissive_strength;
 

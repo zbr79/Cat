@@ -4,11 +4,11 @@ use glam::{Mat4, Vec3};
 use crate::assets::LoadedImageRgba;
 use crate::num::{u16_count_to_f32, unit_f32_to_u8, usize_to_u32_sat};
 
-pub const FOOD_BOWL_WORLD_POS: Vec3 = Vec3::new(-0.56, 0.0, 0.34);
-pub const WATER_BOWL_SEPARATED_POS: Vec3 = Vec3::new(0.62, 0.0, 0.36);
-pub const WATER_BOWL_BESIDE_FOOD_POS: Vec3 = Vec3::new(-0.28, 0.0, 0.36);
-pub const CARDBOARD_BOX_WORLD_POS: Vec3 = Vec3::new(0.92, 0.0, 0.04);
-pub const LITTER_TRAY_WORLD_POS: Vec3 = Vec3::new(1.18, 0.0, -0.32);
+pub const FOOD_BOWL_WORLD_POS: Vec3 = Vec3::new(-0.62, 0.0, 0.38);
+pub const WATER_BOWL_SEPARATED_POS: Vec3 = Vec3::new(0.66, 0.0, 0.38);
+pub const WATER_BOWL_BESIDE_FOOD_POS: Vec3 = Vec3::new(-0.30, 0.0, 0.38);
+pub const CARDBOARD_BOX_WORLD_POS: Vec3 = Vec3::new(1.52, 0.0, -0.50);
+pub const LITTER_TRAY_WORLD_POS: Vec3 = Vec3::new(1.62, 0.0, -1.18);
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -237,7 +237,7 @@ fn append_mesh(
 fn add_floor_and_walls(parts: &mut Vec<RoomMeshPart>) {
     let (fv, fi) = build_box(
         Vec3::new(0.0, -0.04, 0.0),
-        Vec3::new(3.2, 0.04, 3.2),
+        Vec3::new(4.2, 0.04, 4.2),
         [1.0, 1.0, 1.0],
     );
     parts.push(RoomMeshPart {
@@ -245,9 +245,9 @@ fn add_floor_and_walls(parts: &mut Vec<RoomMeshPart>) {
         vertices: fv,
         indices: fi,
         texture: RoomTextureKind::OakFloor,
-        tint: [0.92, 0.84, 0.74],
-        roughness: 0.64,
-        uv_scale: [6.0, 6.0],
+        tint: [0.94, 0.87, 0.78],
+        roughness: 0.62,
+        uv_scale: [8.0, 8.0],
         emissive: 0.0,
         model: Mat4::IDENTITY,
         casts_shadow: false,
@@ -266,7 +266,7 @@ fn add_floor_and_walls(parts: &mut Vec<RoomMeshPart>) {
         vertices: rv,
         indices: ri,
         texture: RoomTextureKind::WovenRug,
-        tint: [0.84, 0.79, 0.72],
+        tint: [0.88, 0.84, 0.78],
         roughness: 0.94,
         uv_scale: [1.0, 1.0],
         emissive: 0.0,
@@ -278,19 +278,19 @@ fn add_floor_and_walls(parts: &mut Vec<RoomMeshPart>) {
     let mut wall_i = Vec::new();
     for (c, h, col) in [
         (
-            Vec3::new(0.0, 1.35, -1.55),
-            Vec3::new(3.2, 1.35, 0.06),
+            Vec3::new(0.0, 1.55, -2.55),
+            Vec3::new(4.2, 1.55, 0.06),
             [1.0, 1.0, 1.0],
         ),
         (
-            Vec3::new(-1.85, 1.35, 0.0),
-            Vec3::new(0.06, 1.35, 3.2),
-            [0.95, 0.94, 0.92],
+            Vec3::new(-2.65, 1.55, 0.0),
+            Vec3::new(0.06, 1.55, 4.2),
+            [0.97, 0.96, 0.94],
         ),
         (
-            Vec3::new(2.15, 1.35, 0.0),
-            Vec3::new(0.06, 1.35, 3.2),
-            [0.93, 0.91, 0.89],
+            Vec3::new(2.65, 1.55, 0.0),
+            Vec3::new(0.06, 1.55, 4.2),
+            [0.96, 0.94, 0.92],
         ),
     ] {
         let (wv, wi) = build_box(c, h, col);
@@ -301,9 +301,9 @@ fn add_floor_and_walls(parts: &mut Vec<RoomMeshPart>) {
         vertices: wall_v,
         indices: wall_i,
         texture: RoomTextureKind::PlasterWall,
-        tint: [0.86, 0.81, 0.75],
+        tint: [0.91, 0.88, 0.84],
         roughness: 0.90,
-        uv_scale: [3.0, 2.0],
+        uv_scale: [4.0, 2.0],
         emissive: 0.0,
         model: Mat4::IDENTITY,
         casts_shadow: false,
@@ -314,16 +314,17 @@ fn add_window_assembly(parts: &mut Vec<RoomMeshPart>) {
     let mut trim_v = Vec::new();
     let mut trim_i = Vec::new();
     for (c, h) in [
-        (Vec3::new(0.0, 0.055, -1.48), Vec3::new(3.15, 0.055, 0.018)),
-        (Vec3::new(-1.78, 0.055, 0.0), Vec3::new(0.018, 0.055, 3.15)),
-        (Vec3::new(-0.15, 0.42, -1.45), Vec3::new(0.68, 0.032, 0.065)),
-        (Vec3::new(-0.15, 1.56, -1.46), Vec3::new(0.66, 0.032, 0.04)),
-        (Vec3::new(-0.79, 0.99, -1.46), Vec3::new(0.032, 0.59, 0.04)),
-        (Vec3::new(0.49, 0.99, -1.46), Vec3::new(0.032, 0.59, 0.04)),
-        (Vec3::new(-0.15, 0.99, -1.46), Vec3::new(0.016, 0.55, 0.03)),
-        (Vec3::new(-0.15, 1.02, -1.46), Vec3::new(0.62, 0.016, 0.03)),
+        (Vec3::new(0.0, 0.055, -2.48), Vec3::new(4.15, 0.055, 0.018)),
+        (Vec3::new(-2.58, 0.055, 0.0), Vec3::new(0.018, 0.055, 4.15)),
+        (Vec3::new(2.58, 0.055, 0.0), Vec3::new(0.018, 0.055, 4.15)),
+        (Vec3::new(-0.30, 0.44, -2.45), Vec3::new(0.86, 0.032, 0.065)),
+        (Vec3::new(-0.30, 1.72, -2.46), Vec3::new(0.84, 0.032, 0.04)),
+        (Vec3::new(-1.12, 1.08, -2.46), Vec3::new(0.032, 0.66, 0.04)),
+        (Vec3::new(0.52, 1.08, -2.46), Vec3::new(0.032, 0.66, 0.04)),
+        (Vec3::new(-0.30, 1.08, -2.46), Vec3::new(0.016, 0.62, 0.03)),
+        (Vec3::new(-0.30, 1.10, -2.46), Vec3::new(0.80, 0.016, 0.03)),
     ] {
-        let (tv, ti) = build_box(c, h, [0.94, 0.91, 0.87]);
+        let (tv, ti) = build_box(c, h, [0.95, 0.93, 0.89]);
         append_mesh(&mut trim_v, &mut trim_i, tv, ti);
     }
     parts.push(RoomMeshPart {
@@ -331,7 +332,7 @@ fn add_window_assembly(parts: &mut Vec<RoomMeshPart>) {
         vertices: trim_v,
         indices: trim_i,
         texture: RoomTextureKind::WhiteCeramic,
-        tint: [0.92, 0.89, 0.85],
+        tint: [0.94, 0.91, 0.88],
         roughness: 0.48,
         uv_scale: [1.0, 1.0],
         emissive: 0.0,
@@ -340,8 +341,8 @@ fn add_window_assembly(parts: &mut Vec<RoomMeshPart>) {
     });
 
     let (skv, ski) = build_box(
-        Vec3::new(-0.15, 0.99, -1.49),
-        Vec3::new(0.62, 0.54, 0.008),
+        Vec3::new(-0.30, 1.08, -2.49),
+        Vec3::new(0.80, 0.62, 0.008),
         [1.0, 1.0, 1.0],
     );
     parts.push(RoomMeshPart {
@@ -349,10 +350,10 @@ fn add_window_assembly(parts: &mut Vec<RoomMeshPart>) {
         vertices: skv,
         indices: ski,
         texture: RoomTextureKind::SkyGlow,
-        tint: [0.92, 0.96, 1.0],
+        tint: [0.94, 0.97, 1.0],
         roughness: 0.15,
         uv_scale: [1.0, 1.0],
-        emissive: 0.78,
+        emissive: 0.82,
         model: Mat4::IDENTITY,
         casts_shadow: false,
     });
@@ -362,11 +363,11 @@ fn add_armchair(parts: &mut Vec<RoomMeshPart>) {
     let mut chair_v = Vec::new();
     let mut chair_i = Vec::new();
     for (c, h) in [
-        (Vec3::new(-1.12, 0.22, -0.82), Vec3::new(0.36, 0.11, 0.34)),
-        (Vec3::new(-1.12, 0.33, -0.80), Vec3::new(0.32, 0.055, 0.30)),
-        (Vec3::new(-1.12, 0.56, -1.07), Vec3::new(0.34, 0.25, 0.09)),
-        (Vec3::new(-1.45, 0.36, -0.82), Vec3::new(0.065, 0.14, 0.33)),
-        (Vec3::new(-0.79, 0.36, -0.82), Vec3::new(0.065, 0.14, 0.33)),
+        (Vec3::new(-2.25, 0.22, 1.35), Vec3::new(0.34, 0.11, 0.36)),
+        (Vec3::new(-2.23, 0.33, 1.35), Vec3::new(0.30, 0.055, 0.32)),
+        (Vec3::new(-2.50, 0.56, 1.35), Vec3::new(0.09, 0.25, 0.34)),
+        (Vec3::new(-2.25, 0.36, 1.02), Vec3::new(0.33, 0.14, 0.065)),
+        (Vec3::new(-2.25, 0.36, 1.68), Vec3::new(0.33, 0.14, 0.065)),
     ] {
         let (cv, ci) = build_box(c, h, [1.0, 1.0, 1.0]);
         append_mesh(&mut chair_v, &mut chair_i, cv, ci);
@@ -376,7 +377,7 @@ fn add_armchair(parts: &mut Vec<RoomMeshPart>) {
         vertices: chair_v,
         indices: chair_i,
         texture: RoomTextureKind::FabricSage,
-        tint: [0.42, 0.52, 0.44],
+        tint: [0.56, 0.62, 0.56],
         roughness: 0.92,
         uv_scale: [4.0, 4.0],
         emissive: 0.0,
@@ -386,12 +387,7 @@ fn add_armchair(parts: &mut Vec<RoomMeshPart>) {
 
     let mut legs_v = Vec::new();
     let mut legs_i = Vec::new();
-    for (lx, lz) in [
-        (-1.42, -0.54),
-        (-0.82, -0.54),
-        (-1.42, -1.08),
-        (-0.82, -1.08),
-    ] {
+    for (lx, lz) in [(-1.97, 1.05), (-1.97, 1.65), (-2.51, 1.05), (-2.51, 1.65)] {
         let (lv, li) = build_cylinder(
             Vec3::new(lx, 0.0, lz),
             0.018,
@@ -416,8 +412,8 @@ fn add_armchair(parts: &mut Vec<RoomMeshPart>) {
     });
 
     let (pil_v, pil_i) = build_box(
-        Vec3::new(-1.10, 0.48, -0.94),
-        Vec3::new(0.16, 0.14, 0.055),
+        Vec3::new(-2.37, 0.48, 1.37),
+        Vec3::new(0.055, 0.14, 0.16),
         [0.94, 0.89, 0.83],
     );
     parts.push(RoomMeshPart {
@@ -438,7 +434,7 @@ fn add_cat_tree(parts: &mut Vec<RoomMeshPart>) {
     let mut tree_sisal_v = Vec::new();
     let mut tree_sisal_i = Vec::new();
     let (p1v, p1i) = build_cylinder(
-        Vec3::new(0.92, 0.04, -0.88),
+        Vec3::new(1.96, 0.04, -2.06),
         0.055,
         0.055,
         0.86,
@@ -446,7 +442,7 @@ fn add_cat_tree(parts: &mut Vec<RoomMeshPart>) {
         [1.0, 1.0, 1.0],
     );
     let (p2v, p2i) = build_cylinder(
-        Vec3::new(1.16, 0.04, -0.78),
+        Vec3::new(2.18, 0.04, -1.96),
         0.045,
         0.045,
         0.46,
@@ -471,9 +467,9 @@ fn add_cat_tree(parts: &mut Vec<RoomMeshPart>) {
     let mut tree_plush_v = Vec::new();
     let mut tree_plush_i = Vec::new();
     for (c, h) in [
-        (Vec3::new(1.02, 0.025, -0.84), Vec3::new(0.32, 0.025, 0.26)),
-        (Vec3::new(1.16, 0.50, -0.78), Vec3::new(0.20, 0.025, 0.18)),
-        (Vec3::new(0.92, 0.90, -0.88), Vec3::new(0.24, 0.028, 0.22)),
+        (Vec3::new(2.05, 0.025, -2.02), Vec3::new(0.32, 0.025, 0.26)),
+        (Vec3::new(2.18, 0.50, -1.96), Vec3::new(0.20, 0.025, 0.18)),
+        (Vec3::new(1.96, 0.90, -2.06), Vec3::new(0.24, 0.028, 0.22)),
     ] {
         let (tv, ti) = build_box(c, h, [0.92, 0.88, 0.82]);
         append_mesh(&mut tree_plush_v, &mut tree_plush_i, tv, ti);
@@ -637,7 +633,7 @@ fn add_room_props(parts: &mut Vec<RoomMeshPart>) {
 
 fn add_floor_lamp(parts: &mut Vec<RoomMeshPart>) {
     let (lpv, lpi) = build_cylinder(
-        Vec3::new(-1.54, 0.0, -1.16),
+        Vec3::new(2.32, 0.0, -2.18),
         0.022,
         0.016,
         1.24,
@@ -657,7 +653,7 @@ fn add_floor_lamp(parts: &mut Vec<RoomMeshPart>) {
         casts_shadow: true,
     });
     let (lsv, lsi) = build_cylinder(
-        Vec3::new(-1.54, 1.18, -1.16),
+        Vec3::new(2.32, 1.18, -2.18),
         0.17,
         0.11,
         0.24,

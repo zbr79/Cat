@@ -534,8 +534,14 @@ impl CatRenderer3d {
         let breed = world.current_breed();
         let vis = &world.visual;
         let inertia = vis.fur_inertia_world;
+        let p_raw = vis.pupil_dilation.clamp(0.06, 0.96);
+        let indoor_pupil = if p_raw < 0.60 {
+            0.48 + (p_raw / 0.60) * 0.12
+        } else {
+            p_raw
+        };
         let eye_bio = [
-            vis.pupil_dilation,
+            indoor_pupil,
             vis.eyelid_open,
             vis.back_skin_ripple,
             vis.whisker_spread,
