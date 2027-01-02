@@ -397,4 +397,60 @@ mod tests {
         assert!(aux.root_ao.width > 0 && !aux.root_ao.rgba.is_empty());
         assert!(aux.fur_card_atlas.width > 0 && !aux.fur_card_atlas.rgba.is_empty());
     }
+
+    #[test]
+    fn photo_studio_scene_toggle_and_aspect_fit_camera_prevent_clipping() {
+        use crate::game::SceneMode;
+        use crate::room_3d::build_photo_studio_scene;
+
+        let studio = build_photo_studio_scene();
+        assert!(!studio.is_empty(), "expected studio cyclorama floor mesh");
+        for part in &studio {
+            assert!(!part.vertices.is_empty());
+            assert_eq!(part.indices.len() % 3, 0);
+        }
+
+        let mut world = GameWorld::new(0);
+        assert_eq!(world.scene_mode, SceneMode::LivingRoom);
+        assert!((world.cat_pos.y - 0.011).abs() < 1e-4);
+        world.set_time_of_day(TimeOfDay::CozyNight);
+        world.toggle_scene_mode();
+        assert_eq!(world.scene_mode, SceneMode::PhotoStudio);
+        assert!(
+            world.cat_pos.y.abs() < 1e-5,
+            "Photo Studio cat must sit flush on y=0"
+        );
+        assert!(world.pose_overlay().floor_y.abs() < 1e-5);
+        let studio_lit = world.lighting();
+        assert!(studio_lit.sunbeam_strength < 1e-4);
+        assert!(
+            studio_lit.lamp_intensity < 1e-4,
+            "Photo Studio must disable phantom room lamp at night"
+        );
+        assert!(world.window_title().contains("Photo Studio"));
+        world.toggle_scene_mode();
+        assert_eq!(world.scene_mode, SceneMode::LivingRoom);
+        assert!((world.cat_pos.y - 0.011).abs() < 1e-4);
+
+        world.apply_camera_preset(CameraPreset::HeroThreeQuarter);
+        world.zoom_camera(0.50);
+        assert!(
+            (world.fit_distance_for_aspect(16.0 / 9.0) - world.cam_distance).abs() < 1e-5,
+            "widescreen interactive zoom-in must remain responsive with zero floor dead-zone"
+        );
+
+        world.apply_camera_preset(CameraPreset::SideProfile);
+        let wide_dist = world.fit_distance_for_aspect(16.0 / 9.0);
+        let portrait_dist = world.fit_distance_for_aspect(420.0 / 740.0);
+        assert!(
+            portrait_dist > wide_dist * 1.4,
+            "narrow portrait viewport must pull camera back to avoid clipping (wide={wide_dist}, portrait={portrait_dist})"
+        );
+        let wide_eye = world.camera_position_for_aspect(16.0 / 9.0);
+        let portrait_eye = world.camera_position_for_aspect(420.0 / 740.0);
+        assert!(
+            portrait_eye.distance(world.cam_target) > wide_eye.distance(world.cam_target),
+            "portrait camera eye must be farther from target than widescreen eye"
+        );
+    }
 }

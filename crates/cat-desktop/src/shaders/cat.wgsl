@@ -147,7 +147,8 @@ fn vs_cat(v: CatVertexIn) -> CatVertexOut {
 
     let tail_weight_boost = 1.0 + tail_puff * 1.15 * v.card_zone.z;
     if (shell_h > 0.001) {
-        let max_h = 0.0058 * fur_scale * fur_len * tail_weight_boost;
+        let ear_velvet = 1.0 - smoothstep(0.08, 0.38, clamp(v.fur_attr.y, 0.0, 1.0)) * 0.90;
+        let max_h = 0.0058 * fur_scale * fur_len * tail_weight_boost * ear_velvet;
         let g_world = vec3<f32>(0.0, -0.26 * shell_h, 0.0);
         let inertia_w = u_cat.fur_motion_world.xyz * (shell_h * shell_h);
         let breeze = vec3<f32>(sin(time_s * 3.1 + v.uv.x * 12.0) * 0.015, 0.0, 0.0)
@@ -476,35 +477,35 @@ fn fs_cat_solid(in: CatVertexOut, @builtin(front_facing) is_front: bool) -> @loc
         let stroma_uv = dir_2d * (0.16 + 0.80 * radial_frac) * 0.5 + vec2<f32>(0.5, 0.5);
         let iris_raw = textureSampleGrad(t_albedo, s_clamp, stroma_uv, duv1, duv2).rgb;
         let iris_luma = dot(iris_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let iris_rgb = select(iris_raw, mix(vec3<f32>(iris_luma), iris_raw, 0.86), u_cat.breed_optics.w > 0.5);
+        let iris_rgb = select(iris_raw, mix(vec3<f32>(iris_luma), iris_raw, 0.96), u_cat.breed_optics.w > 0.5);
 
         let n_caustic = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(-dir_2d, 0.55), 0.78));
         let l_refr = refract(-l_local, n_dome, 1.0 / 1.376);
         let caustic_dot = clamp(dot(n_caustic, -l_refr), 0.0, 1.0);
-        let collarette = 0.52 + 0.74 * exp(-pow((radial_frac - 0.36) / 0.23, 2.0));
-        let caustic_band = pow(caustic_dot, 2.5) * collarette * smoothstep(0.0, 0.20, radial_frac) * 1.15;
-        let wrap_diff = clamp((dot(n_caustic, l_local) + 0.38) / 1.38, 0.0, 1.0);
+        let collarette = 0.56 + 0.78 * exp(-pow((radial_frac - 0.36) / 0.23, 2.0));
+        let caustic_band = pow(caustic_dot, 2.3) * collarette * smoothstep(0.0, 0.20, radial_frac) * 1.24;
+        let wrap_diff = clamp((dot(n_caustic, l_local) + 0.44) / 1.44, 0.0, 1.0);
 
-        let lid_upper = mix(-0.08, 0.66, eyelid_open);
-        let lid_lower = mix(-0.08, -0.72, eyelid_open);
+        let lid_upper = mix(-0.08, 0.68, eyelid_open);
+        let lid_lower = mix(-0.08, -0.76, eyelid_open);
         let eye_y = -base_uv.y;
-        let upper_sh = smoothstep(lid_upper - 0.40, lid_upper + 0.04, eye_y);
-        let lower_sh = smoothstep(lid_lower + 0.20, lid_lower - 0.05, eye_y);
-        var lid_ao = (1.0 - 0.62 * upper_sh) * (1.0 - 0.20 * lower_sh);
-        lid_ao = lid_ao * mix(1.0, 0.70, smoothstep(0.74, 1.08, abs(base_uv.x)));
+        let upper_sh = smoothstep(lid_upper - 0.36, lid_upper + 0.05, eye_y);
+        let lower_sh = 1.0 - smoothstep(lid_lower - 0.05, lid_lower + 0.18, eye_y);
+        var lid_ao = (1.0 - 0.38 * upper_sh) * (1.0 - 0.14 * lower_sh);
+        lid_ao = lid_ao * mix(1.0, 0.78, smoothstep(0.76, 1.08, abs(base_uv.x)));
 
-        let pupil_lip_ao = smoothstep(0.0, 0.075, sd_p);
+        let pupil_lip_ao = smoothstep(0.0, 0.070, sd_p);
         let limbus_mask = smoothstep(0.79, 0.95, r_iris) * (1.0 - smoothstep(0.99, 1.06, r_iris));
         let iris_mask = 1.0 - smoothstep(0.97, 1.04, r_iris);
 
-        let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, n_base.y * 0.5 + 0.5) * 0.34;
-        let ibl_iris = sample_room_window_ibl(n_base, 0.82) * 0.08;
-        let key_sh = mix(0.48, 1.0, sample_shadow_pcf(in.light_clip, max(dot(n_base, l), 0.0), in.clip_pos.xy));
-        var iris_lit = iris_rgb * (ambient * 0.96 + ibl_iris + u_frame.sun_color.rgb * key_sh * (wrap_diff * 0.72 + caustic_band));
-        iris_lit = iris_lit * mix(0.72, 1.0, pupil_lip_ao);
-        let limbus_tint = select(vec3<f32>(0.03, 0.025, 0.02), vec3<f32>(0.018, 0.036, 0.072), u_cat.breed_optics.w > 0.5);
+        let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, n_base.y * 0.5 + 0.5) * 0.38;
+        let ibl_iris = sample_room_window_ibl(n_base, 0.82) * 0.10;
+        let key_sh = mix(0.56, 1.0, sample_shadow_pcf(in.light_clip, max(dot(n_base, l), 0.0), in.clip_pos.xy));
+        var iris_lit = iris_rgb * (ambient * 1.08 + ibl_iris + u_frame.sun_color.rgb * key_sh * (wrap_diff * 0.78 + caustic_band));
+        iris_lit = iris_lit * mix(0.78, 1.0, pupil_lip_ao);
+        let limbus_tint = select(vec3<f32>(0.03, 0.025, 0.02), vec3<f32>(0.022, 0.044, 0.088), u_cat.breed_optics.w > 0.5);
         let limbus_col = limbus_tint * (ambient * 0.72 + u_frame.sun_color.rgb * 0.24);
-        iris_lit = mix(iris_lit, limbus_col, limbus_mask * 0.88);
+        iris_lit = mix(iris_lit, limbus_col, limbus_mask * 0.84);
 
         let retro = pow(clamp(dot(v, l), 0.0, 1.0), 22.0);
         let dim_factor = 1.0 - smoothstep(0.22, 0.85, u_frame.sunbeam_size_and_lux.z);
@@ -533,8 +534,8 @@ fn fs_cat_solid(in: CatVertexOut, @builtin(front_facing) is_front: bool) -> @loc
 
     if (abs(mode - MODE_EYELID) < 0.5 || abs(mode - MODE_WHISKERS) < 0.5) {
         let is_lid = abs(mode - MODE_EYELID) < 0.5;
-        let lash_grad = select(1.0, mix(0.42, 1.0, smoothstep(0.0, 0.30, in.uv.y)), is_lid);
-        let lid_col = mix(u_cat.tint_roughness.rgb, coat_uv1, 0.72) * lash_grad;
+        let lash_edge = smoothstep(0.88, 0.99, in.uv.y);
+        let lid_col = mix(coat_uv1, vec3<f32>(0.09, 0.06, 0.05), lash_edge * 0.32);
         let base_col = select(u_cat.tint_roughness.rgb, lid_col, is_lid);
         let n_dot_l = max(dot(n_base, l), 0.0);
         let shadow = mix(0.45, 1.0, sample_shadow_pcf(in.light_clip, n_dot_l, in.clip_pos.xy));

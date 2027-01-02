@@ -17,7 +17,32 @@ use crate::room_3d::{
 pub enum CameraPreset {
     HeroThreeQuarter,
     FaceCloseUp,
+    SideProfile,
     FullRoom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneMode {
+    LivingRoom,
+    PhotoStudio,
+}
+
+impl SceneMode {
+    #[must_use]
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::LivingRoom => Self::PhotoStudio,
+            Self::PhotoStudio => Self::LivingRoom,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LivingRoom => "Living Room",
+            Self::PhotoStudio => "Photo Studio",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,13 +234,13 @@ pub struct CatVisualRenderState {
 impl Default for CatVisualRenderState {
     fn default() -> Self {
         Self {
-            eyelid_open: 0.90,
-            eyelid_up_l: -0.05,
-            eyelid_up_r: -0.05,
-            eyelid_lo_l: 0.05,
-            eyelid_lo_r: 0.05,
+            eyelid_open: 0.99,
+            eyelid_up_l: -0.01,
+            eyelid_up_r: -0.01,
+            eyelid_lo_l: 0.02,
+            eyelid_lo_r: 0.02,
             blink_mode: BlinkMode::Normal,
-            pupil_dilation: 0.60,
+            pupil_dilation: 0.38,
             gaze_x: 0.5,
             gaze_y: 0.5,
             eye_yaw: 0.0,
@@ -344,6 +369,7 @@ pub struct GameWorld {
     pub food_fill: f32,
     pub water_fill: f32,
     pub time_of_day: TimeOfDay,
+    pub scene_mode: SceneMode,
     pub lamp_on: bool,
     pub cam_preset: CameraPreset,
     pub cam_yaw: f32,
@@ -399,6 +425,7 @@ impl GameWorld {
             food_fill: initial_food,
             water_fill: initial_water,
             time_of_day: TimeOfDay::Morning,
+            scene_mode: SceneMode::LivingRoom,
             lamp_on: initial_lamp,
             cam_preset: CameraPreset::HeroThreeQuarter,
             cam_yaw: 0.62,
@@ -435,7 +462,7 @@ impl GameWorld {
         self.visual.fur_inertia_world = Vec3::ZERO;
         self.visual.spine_curve_yaw = 0.0;
         self.visual.spine_bank_roll = 0.0;
-        let reset_pos = Vec3::new(0.0, sample_ground_y(0.0, 0.04), 0.04);
+        let reset_pos = Vec3::new(0.0, self.ground_y(0.0, 0.04), 0.04);
         self.cat_pos = reset_pos;
         self.target_pos = reset_pos;
         self.cat_yaw = 0.25;
@@ -646,7 +673,7 @@ impl GameWorld {
     pub fn call_cat_to(&mut self, world_pos: Vec3) {
         let clamped_x = world_pos.x.clamp(ROOM_WALK_MIN_X, ROOM_WALK_MAX_X);
         let clamped_z = world_pos.z.clamp(ROOM_WALK_MIN_Z, ROOM_WALK_MAX_Z);
-        let dest = Vec3::new(clamped_x, sample_ground_y(clamped_x, clamped_z), clamped_z);
+        let dest = Vec3::new(clamped_x, self.ground_y(clamped_x, clamped_z), clamped_z);
         if dest.distance(self.cat_pos) < 0.06 {
             return;
         }
@@ -700,10 +727,24 @@ impl GameWorld {
         self.lamp_on = self.sim.snapshot().time.lamp_on;
     }
 
+    #[must_use]
+    pub fn ground_y(&self, x: f32, z: f32) -> f32 {
+        match self.scene_mode {
+            SceneMode::LivingRoom => sample_ground_y(x, z),
+            SceneMode::PhotoStudio => 0.0,
+        }
+    }
+
+    pub fn toggle_scene_mode(&mut self) {
+        self.scene_mode = self.scene_mode.toggle();
+        self.cat_pos.y = self.ground_y(self.cat_pos.x, self.cat_pos.z);
+    }
+
     pub fn cycle_camera_preset(&mut self) {
         let next = match self.cam_preset {
             CameraPreset::HeroThreeQuarter => CameraPreset::FaceCloseUp,
-            CameraPreset::FaceCloseUp => CameraPreset::FullRoom,
+            CameraPreset::FaceCloseUp => CameraPreset::SideProfile,
+            CameraPreset::SideProfile => CameraPreset::FullRoom,
             CameraPreset::FullRoom => CameraPreset::HeroThreeQuarter,
         };
         self.apply_camera_preset(next);
@@ -713,17 +754,23 @@ impl GameWorld {
         self.cam_preset = preset;
         match preset {
             CameraPreset::HeroThreeQuarter => {
-                self.cam_yaw = self.cat_yaw + 0.42;
-                self.cam_pitch = 0.20;
-                self.cam_distance = 0.96;
-                self.cam_target = self.cat_pos + Vec3::new(0.0, 0.23, 0.0);
+                self.cam_yaw = self.cat_yaw + 0.56;
+                self.cam_pitch = 0.21;
+                self.cam_distance = 1.06;
+                self.cam_target = self.cat_pos + Vec3::new(0.0, 0.225, 0.0);
             }
             CameraPreset::FaceCloseUp => {
-                self.cam_yaw = self.cat_yaw + 0.08;
-                self.cam_pitch = 0.06;
-                self.cam_distance = 0.39;
+                self.cam_yaw = self.cat_yaw;
+                self.cam_pitch = 0.015;
+                self.cam_distance = 0.44;
                 let fwd = Vec3::new(self.cat_yaw.sin(), 0.0, self.cat_yaw.cos());
-                self.cam_target = self.cat_pos + fwd * 0.20 + Vec3::new(0.0, 0.345, 0.0);
+                self.cam_target = self.cat_pos + fwd * 0.21 + Vec3::new(0.0, 0.352, 0.0);
+            }
+            CameraPreset::SideProfile => {
+                self.cam_yaw = self.cat_yaw + std::f32::consts::FRAC_PI_2;
+                self.cam_pitch = 0.025;
+                self.cam_distance = 1.32;
+                self.cam_target = self.cat_pos + Vec3::new(0.0, 0.22, 0.0);
             }
             CameraPreset::FullRoom => {
                 self.cam_yaw = 0.36;
@@ -736,7 +783,7 @@ impl GameWorld {
 
     pub fn orbit_camera(&mut self, delta_yaw: f32, delta_pitch: f32) {
         self.cam_yaw += delta_yaw;
-        self.cam_pitch = (self.cam_pitch + delta_pitch).clamp(0.05, 1.15);
+        self.cam_pitch = (self.cam_pitch + delta_pitch).clamp(0.01, 1.15);
     }
 
     pub fn zoom_camera(&mut self, delta: f32) {
@@ -744,19 +791,39 @@ impl GameWorld {
     }
 
     #[must_use]
+    pub fn fit_distance_for_aspect(&self, aspect: f32) -> f32 {
+        if self.cam_preset == CameraPreset::FullRoom {
+            return self.cam_distance;
+        }
+        let safe_aspect = aspect.max(0.35);
+        let narrow_scale = (1.25 / safe_aspect).max(1.0);
+        (self.cam_distance * narrow_scale).min(2.85)
+    }
+
+    #[must_use]
     pub fn camera_position(&self) -> Vec3 {
+        self.camera_position_for_aspect(16.0 / 9.0)
+    }
+
+    #[must_use]
+    pub fn camera_position_for_aspect(&self, aspect: f32) -> Vec3 {
         let cp = self.cam_pitch.cos();
+        let dist = self.fit_distance_for_aspect(aspect);
         let raw_offset = Vec3::new(
             self.cam_yaw.sin() * cp,
             self.cam_pitch.sin(),
             self.cam_yaw.cos() * cp,
-        ) * self.cam_distance;
-        clamp_camera_inside_room(self.cam_target, raw_offset)
+        ) * dist;
+        if self.scene_mode == SceneMode::PhotoStudio {
+            self.cam_target + raw_offset
+        } else {
+            clamp_camera_inside_room(self.cam_target, raw_offset)
+        }
     }
 
     #[must_use]
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        let eye = self.camera_position();
+        let eye = self.camera_position_for_aspect(aspect);
         let view = Mat4::look_at_rh(eye, self.cam_target, Vec3::Y);
         let proj = Mat4::perspective_rh(34.0_f32.to_radians(), aspect.max(0.1), 0.04, 18.0);
         proj * view
@@ -769,6 +836,21 @@ impl GameWorld {
 
     #[must_use]
     pub fn lighting(&self) -> LightingParams {
+        if self.scene_mode == SceneMode::PhotoStudio {
+            return LightingParams {
+                sun_dir: Vec3::new(1.55, 2.35, 1.45).normalize(),
+                sun_color: Vec3::new(2.08, 2.04, 2.00),
+                sky_color: Vec3::new(0.76, 0.78, 0.82),
+                ground_color: Vec3::new(0.62, 0.60, 0.58),
+                rim_dir: Vec3::new(-1.85, 1.35, -1.35).normalize(),
+                rim_color: Vec3::new(0.76, 0.79, 0.84),
+                lamp_pos: Vec3::new(2.32, 1.26, -2.18),
+                lamp_intensity: 0.0,
+                exposure: 0.96,
+                sunbeam_strength: 0.0,
+                clear_color: linear_clear_rgba([0.706, 0.690, 0.671]),
+            };
+        }
         let lamp_i = if self.lamp_on {
             match self.time_of_day {
                 TimeOfDay::CozyNight => 2.10,
@@ -860,7 +942,7 @@ impl GameWorld {
             skin_ripple: v.skin_ripple.max(v.back_skin_ripple),
             rem_twitch: v.rem_twitch,
             ear_scale: v.ear_scale,
-            floor_y: sample_ground_y(self.cat_pos.x, self.cat_pos.z),
+            floor_y: self.ground_y(self.cat_pos.x, self.cat_pos.z),
             cat_root_y: self.cat_pos.y,
         }
     }
@@ -988,7 +1070,7 @@ impl GameWorld {
                 .clamp(ROOM_WALK_MIN_X, ROOM_WALK_MAX_X);
             self.cat_pos.z = (self.cat_pos.z + self.cat_yaw.cos() * step)
                 .clamp(ROOM_WALK_MIN_Z, ROOM_WALK_MAX_Z);
-            self.cat_pos.y = sample_ground_y(self.cat_pos.x, self.cat_pos.z);
+            self.cat_pos.y = self.ground_y(self.cat_pos.x, self.cat_pos.z);
 
             let target_curve = (ang_err * 0.55).clamp(-0.65, 0.65);
             self.visual.spine_curve_yaw +=
@@ -1019,7 +1101,7 @@ impl GameWorld {
         }
 
         self.move_speed += (0.0 - self.move_speed) * (dt * 10.0).min(1.0);
-        self.cat_pos.y = sample_ground_y(self.cat_pos.x, self.cat_pos.z);
+        self.cat_pos.y = self.ground_y(self.cat_pos.x, self.cat_pos.z);
         self.visual.spine_curve_yaw *= (1.0 - dt * 6.0).max(0.0);
         self.visual.spine_bank_roll *= (1.0 - dt * 6.0).max(0.0);
         self.step_settled_state(dt, ctx)
@@ -1265,6 +1347,10 @@ impl GameWorld {
                 let goal = self.cat_pos + fwd * 0.20 + Vec3::new(0.0, 0.345, 0.0);
                 self.cam_target = self.cam_target.lerp(goal, rate);
             }
+            CameraPreset::SideProfile => {
+                let goal = self.cat_pos + Vec3::new(0.0, 0.22, -0.02);
+                self.cam_target = self.cam_target.lerp(goal, rate);
+            }
             CameraPreset::FullRoom => {}
         }
     }
@@ -1275,14 +1361,19 @@ impl GameWorld {
         if ray_dir.y >= -1e-4 {
             return None;
         }
-        let t = (0.008 - near.y) / ray_dir.y;
+        let plane_y = if self.scene_mode == SceneMode::PhotoStudio {
+            0.0
+        } else {
+            0.008
+        };
+        let t = (plane_y - near.y) / ray_dir.y;
         if t <= 0.0 || t > 14.0 {
             return None;
         }
         let hit = near + ray_dir * t;
         let cx = hit.x.clamp(ROOM_WALK_MIN_X, ROOM_WALK_MAX_X);
         let cz = hit.z.clamp(ROOM_WALK_MIN_Z, ROOM_WALK_MAX_Z);
-        Some(Vec3::new(cx, sample_ground_y(cx, cz), cz))
+        Some(Vec3::new(cx, self.ground_y(cx, cz), cz))
     }
 
     #[must_use]
@@ -1359,8 +1450,9 @@ impl GameWorld {
             self.visual.status_line.as_str()
         };
         format!(
-            "Sunbeam Cats 3D | {} | {} | {} | Fed {}% | Water {}% | Trust {}% | [1-9] Cat [F/K/E] Food [W] Water [P/Drag] Pet [B] Brush [G] Blink [Y] Toy [S] Pose [T] Time [C] Cam",
+            "Sunbeam Cats 3D | {} | {} | {} | {} | Fed {}% | Water {}% | Trust {}% | [1-9] Cat [O] Scene [F/K/E] Food [W] Water [P/Drag] Pet [B] Brush [G] Blink [Y] Toy [S] Pose [T] Time [C] Cam",
             self.current_breed().display_name,
+            self.scene_mode.label(),
             self.time_of_day.label(),
             cue,
             food_pct,

@@ -12,15 +12,15 @@ use crate::assets::{
     BREED_SPECS, CatPartKind, CatRigAsset, CatVertex, LoadedImageRgba, MAX_BONES,
     load_iris_texture_in_dir, load_optional_v4_aux_maps, load_rgba_image, load_texture_in_dir,
 };
-use crate::game::GameWorld;
+use crate::game::{GameWorld, SceneMode};
 use crate::num::{
     linear_to_srgb_u8, srgb_rgb_to_linear, srgb_u8_to_linear, u16_count_to_f32, u32_dim_to_f32,
     u32_to_usize_sat, unit_f32_to_u8, usize_to_u32_sat,
 };
-use crate::pose::sample_ground_y;
 use crate::room_3d::{
-    FOOD_BOWL_WORLD_POS, RoomTextureKind, RoomVertex, WATER_BOWL_BESIDE_FOOD_POS,
-    WATER_BOWL_SEPARATED_POS, build_living_room_scene, generate_room_texture,
+    FOOD_BOWL_WORLD_POS, RoomMeshPart, RoomTextureKind, RoomVertex, WATER_BOWL_BESIDE_FOOD_POS,
+    WATER_BOWL_SEPARATED_POS, build_living_room_scene, build_photo_studio_scene,
+    generate_room_texture,
 };
 
 const SHADOW_SIZE: u32 = 2048;
@@ -150,6 +150,7 @@ pub struct CatRenderer3d {
     coat_views: BTreeMap<usize, wgpu::TextureView>,
     iris_views: BTreeMap<String, wgpu::TextureView>,
     room_parts: Vec<GpuRoomPart>,
+    studio_parts: Vec<GpuRoomPart>,
     cat_parts: Vec<GpuCatPart>,
     fur_shells: Vec<FurShellDraw>,
     morph_scratch: Vec<CatVertex>,
@@ -164,6 +165,7 @@ impl std::fmt::Debug for CatRenderer3d {
             .field("height", &self.height)
             .field("cat_parts", &self.cat_parts.len())
             .field("room_parts", &self.room_parts.len())
+            .field("studio_parts", &self.studio_parts.len())
             .field("fur_shells", &self.fur_shells.len())
             .finish_non_exhaustive()
     }
@@ -300,7 +302,15 @@ impl CatRenderer3d {
             target.normal_path,
             target.breed_filter,
         )?;
-        let room_parts = upload_room_parts(
+        let room_parts = upload_room_parts_from(
+            build_living_room_scene(),
+            &device,
+            &layouts,
+            &textures.room_tex_map,
+            &samplers.linear_sampler,
+        )?;
+        let studio_parts = upload_room_parts_from(
+            build_photo_studio_scene(),
             &device,
             &layouts,
             &textures.room_tex_map,
@@ -347,6 +357,7 @@ impl CatRenderer3d {
             coat_views: textures.coat_views,
             iris_views: textures.iris_views,
             room_parts,
+            studio_parts,
             cat_parts,
             fur_shells,
             morph_scratch: Vec::new(),
@@ -465,9 +476,9 @@ impl CatRenderer3d {
             [paws[4].x, paws[4].y, paws[4].z, 0.105],
         ];
         let beam = world.visual.sunbeam_world_rect;
-        let floor_y = sample_ground_y(world.cat_pos.x, world.cat_pos.z);
+        let floor_y = world.ground_y(world.cat_pos.x, world.cat_pos.z);
 
-        let cam_pos = world.camera_position();
+        let cam_pos = world.camera_position_for_aspect(aspect);
         let frame_u = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             light_view_proj: light_vp.to_cols_array_2d(),
@@ -510,8 +521,15 @@ impl CatRenderer3d {
         self.update_cat_uniforms(world, cat_model);
     }
 
+    fn active_scene_parts(&self, scene_mode: SceneMode) -> &[GpuRoomPart] {
+        match scene_mode {
+            SceneMode::LivingRoom => &self.room_parts,
+            SceneMode::PhotoStudio => &self.studio_parts,
+        }
+    }
+
     fn update_room_uniforms(&self, world: &GameWorld, light_vp: Mat4) {
-        for part in &self.room_parts {
+        for part in self.active_scene_parts(world.scene_mode) {
             let (model, tint, emissive, uv_scroll) = resolve_room_part_state(part, world);
             let lin_tint = srgb_rgb_to_linear(tint);
             let ru = RoomModelUniform {
@@ -536,7 +554,7 @@ impl CatRenderer3d {
         let inertia = vis.fur_inertia_world;
         let p_raw = vis.pupil_dilation.clamp(0.06, 0.96);
         let indoor_pupil = if p_raw < 0.60 {
-            0.48 + (p_raw / 0.60) * 0.12
+            0.34 + (p_raw / 0.60) * 0.26
         } else {
             p_raw
         };
@@ -613,7 +631,7 @@ impl CatRenderer3d {
         }
     }
 
-    fn encode_shadow_pass(&self, encoder: &mut wgpu::CommandEncoder) {
+    fn encode_shadow_pass(&self, encoder: &mut wgpu::CommandEncoder, scene_mode: SceneMode) {
         let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadow_pass"),
             color_attachments: &[],
@@ -629,7 +647,7 @@ impl CatRenderer3d {
             occlusion_query_set: None,
         });
         spass.set_pipeline(&self.shadow_static_pipeline);
-        for part in &self.room_parts {
+        for part in self.active_scene_parts(scene_mode) {
             if !part.casts_shadow {
                 continue;
             }
@@ -656,6 +674,7 @@ impl CatRenderer3d {
         encoder: &mut wgpu::CommandEncoder,
         resolve_target: &wgpu::TextureView,
         clear_rgba: [f64; 4],
+        scene_mode: SceneMode,
     ) {
         let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("main_3d_pass"),
@@ -686,7 +705,7 @@ impl CatRenderer3d {
 
         rpass.set_pipeline(&self.room_pipeline);
         rpass.set_bind_group(0, &self.frame_bind_group, &[]);
-        for part in &self.room_parts {
+        for part in self.active_scene_parts(scene_mode) {
             rpass.set_bind_group(1, &part.bind_group, &[]);
             rpass.set_vertex_buffer(0, part.vertex_buf.slice(..));
             rpass.set_index_buffer(part.index_buf.slice(..), wgpu::IndexFormat::Uint32);
@@ -754,9 +773,10 @@ impl CatRenderer3d {
         encoder: &mut wgpu::CommandEncoder,
         resolve_target: &wgpu::TextureView,
         clear_rgba: [f64; 4],
+        scene_mode: SceneMode,
     ) {
-        self.encode_shadow_pass(encoder);
-        self.encode_main_pass(encoder, resolve_target, clear_rgba);
+        self.encode_shadow_pass(encoder, scene_mode);
+        self.encode_main_pass(encoder, resolve_target, clear_rgba, scene_mode);
     }
 
     pub fn render_to_window(&mut self, world: &mut GameWorld) -> Result<(), String> {
@@ -787,7 +807,7 @@ impl CatRenderer3d {
                 label: Some("window_encoder"),
             });
         let clear = world.lighting().clear_color;
-        self.encode_scene_passes(&mut encoder, &view, clear);
+        self.encode_scene_passes(&mut encoder, &view, clear, world.scene_mode);
         self.queue.submit(std::iter::once(encoder.finish()));
         frame.present();
         Ok(())
@@ -828,7 +848,7 @@ impl CatRenderer3d {
                 label: Some("headless_encoder"),
             });
         let clear = world.lighting().clear_color;
-        self.encode_scene_passes(&mut encoder, &target_view, clear);
+        self.encode_scene_passes(&mut encoder, &target_view, clear, world.scene_mode);
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &target_tex,
@@ -1989,14 +2009,15 @@ fn upload_all_textures(
     })
 }
 
-fn upload_room_parts(
+fn upload_room_parts_from(
+    parts: Vec<RoomMeshPart>,
     device: &wgpu::Device,
     layouts: &BindLayouts,
     room_tex_map: &BTreeMap<u8, wgpu::TextureView>,
     linear_sampler: &wgpu::Sampler,
 ) -> Result<Vec<GpuRoomPart>, String> {
     let mut room_parts = Vec::new();
-    for part in build_living_room_scene() {
+    for part in parts {
         let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(part.name),
             contents: bytemuck::cast_slice(&part.vertices),

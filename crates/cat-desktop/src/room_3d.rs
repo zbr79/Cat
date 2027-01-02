@@ -688,6 +688,36 @@ pub fn build_living_room_scene() -> Vec<RoomMeshPart> {
 }
 
 #[must_use]
+pub fn build_photo_studio_scene() -> Vec<RoomMeshPart> {
+    let mut v = Vec::with_capacity(4);
+    let mut idx = Vec::with_capacity(6);
+    push_quad(
+        &mut v,
+        &mut idx,
+        [
+            Vec3::new(-9.0, 0.0, 9.0),
+            Vec3::new(9.0, 0.0, 9.0),
+            Vec3::new(9.0, 0.0, -9.0),
+            Vec3::new(-9.0, 0.0, -9.0),
+        ],
+        Vec3::Y,
+        [1.0, 1.0, 1.0],
+    );
+    vec![RoomMeshPart {
+        name: "studio_cyclorama_floor",
+        vertices: v,
+        indices: idx,
+        texture: RoomTextureKind::WhiteCeramic,
+        tint: [0.745, 0.728, 0.708],
+        roughness: 0.96,
+        uv_scale: [1.0, 1.0],
+        emissive: 0.0,
+        model: Mat4::IDENTITY,
+        casts_shadow: false,
+    }]
+}
+
+#[must_use]
 pub fn generate_room_texture(kind: RoomTextureKind) -> LoadedImageRgba {
     let size = 256_usize;
     let size_u32 = usize_to_u32_sat(size);

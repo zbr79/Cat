@@ -190,12 +190,12 @@ fn render_hero_shot(
     world.visual.head_roll = 0.0;
     world.visual.eye_yaw = shot.eye_yaw;
     world.visual.eye_pitch = 0.0;
-    world.visual.eyelid_open = 0.90;
-    world.visual.eyelid_up_l = -0.05;
-    world.visual.eyelid_up_r = -0.05;
-    world.visual.eyelid_lo_l = 0.04;
-    world.visual.eyelid_lo_r = 0.04;
-    world.visual.pupil_dilation = 0.60;
+    world.visual.eyelid_open = 0.99;
+    world.visual.eyelid_up_l = -0.01;
+    world.visual.eyelid_up_r = -0.01;
+    world.visual.eyelid_lo_l = 0.02;
+    world.visual.eyelid_lo_r = 0.02;
+    world.visual.pupil_dilation = 0.38;
     world.visual.ear_flatten = 0.0;
     world.visual.ear_left_yaw = 0.0;
     world.visual.ear_right_yaw = 0.0;
@@ -689,6 +689,7 @@ impl DesktopApp {
             KeyCode::KeyT => self.world.cycle_time_of_day(),
             KeyCode::KeyL => self.world.toggle_lamp(),
             KeyCode::KeyC => self.world.cycle_camera_preset(),
+            KeyCode::KeyO | KeyCode::F2 => self.world.toggle_scene_mode(),
             KeyCode::Escape => event_loop.exit(),
             _ => {}
         }
