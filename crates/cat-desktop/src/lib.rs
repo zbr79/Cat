@@ -380,4 +380,21 @@ mod tests {
             "Sleep_Curl"
         );
     }
+
+    #[test]
+    fn four_k_texture_mip_counts_and_aux_maps_are_valid() {
+        use crate::assets::load_optional_v4_aux_maps;
+        use crate::renderer::mip_level_count_for;
+
+        assert_eq!(mip_level_count_for(4096, 4096), 13);
+        assert_eq!(mip_level_count_for(2048, 2048), 12);
+        assert_eq!(mip_level_count_for(1024, 1024), 11);
+        assert_eq!(mip_level_count_for(1, 1), 1);
+        assert_eq!(mip_level_count_for(0, 0), 1);
+
+        let aux = load_optional_v4_aux_maps(Path::new("/nonexistent_v5_aux_maps_dir"));
+        assert!(aux.flow_len.width > 0 && !aux.flow_len.rgba.is_empty());
+        assert!(aux.root_ao.width > 0 && !aux.root_ao.rgba.is_empty());
+        assert!(aux.fur_card_atlas.width > 0 && !aux.fur_card_atlas.rgba.is_empty());
+    }
 }

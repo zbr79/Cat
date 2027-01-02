@@ -147,7 +147,7 @@ fn vs_cat(v: CatVertexIn) -> CatVertexOut {
 
     let tail_weight_boost = 1.0 + tail_puff * 1.15 * v.card_zone.z;
     if (shell_h > 0.001) {
-        let max_h = 0.0072 * fur_scale * fur_len * tail_weight_boost;
+        let max_h = 0.0058 * fur_scale * fur_len * tail_weight_boost;
         let g_world = vec3<f32>(0.0, -0.26 * shell_h, 0.0);
         let inertia_w = u_cat.fur_motion_world.xyz * (shell_h * shell_h);
         let breeze = vec3<f32>(sin(time_s * 3.1 + v.uv.x * 12.0) * 0.015, 0.0, 0.0)
@@ -423,21 +423,24 @@ fn fs_cat_solid(in: CatVertexOut, @builtin(front_facing) is_front: bool) -> @loc
 
     if (abs(mode - MODE_CORNEA) < 0.5) {
         let ndv = clamp(dot(n_base, v), 0.0, 1.0);
-        let f0_lipid = 0.038;
+        let f0_lipid = 0.042;
         let fresnel = f0_lipid + (1.0 - f0_lipid) * pow(1.0 - ndv, 5.0);
         let refl_dir = reflect(-v, n_base);
         let env_sharp = sample_room_window_ibl(refl_dir, 0.012);
-        let env_soft = sample_room_window_ibl(refl_dir, 0.075) * 0.14;
-        let spec_tight = ggx_spec(n_base, v, l, 0.013) * 1.15;
-        let spec_broad = ggx_spec(n_base, v, l, 0.055) * 0.22;
+        let env_soft = sample_room_window_ibl(refl_dir, 0.068) * 0.14;
+        let catch_dir = normalize(l * 0.68 + v * 0.32 + vec3<f32>(0.0, 0.36, 0.0));
+        let catch_win = window_rect_mask(refl_dir, catch_dir, vec2<f32>(0.15, 0.19), 0.038, false);
+        let catch_col = (u_frame.sun_color.rgb * 0.36 + u_frame.sky_color.rgb * 0.58 + vec3<f32>(0.42)) * catch_win * 0.88;
+        let spec_tight = ggx_spec(n_base, v, l, 0.016) * 1.25;
+        let spec_broad = ggx_spec(n_base, v, l, 0.058) * 0.22;
         let direct_spec = u_frame.sun_color.rgb * (spec_tight + spec_broad);
-        let lid_up = mix(-0.08, 0.78, eyelid_open);
-        let lid_lo = mix(-0.08, -0.72, eyelid_open);
+        let lid_up = mix(-0.08, 0.84, eyelid_open);
+        let lid_lo = mix(-0.08, -0.76, eyelid_open);
         let uv_y = (0.5 - in.uv.y) * 2.0;
         let lid_clip = smoothstep(lid_up + 0.06, lid_up - 0.08, uv_y)
             * smoothstep(lid_lo - 0.06, lid_lo + 0.08, uv_y);
-        let spec_rgb = (direct_spec + env_sharp * fresnel * 1.60 + env_soft * f0_lipid) * lid_clip;
-        let mapped = spec_rgb / (vec3<f32>(1.0) + spec_rgb * 0.65);
+        let spec_rgb = (direct_spec + env_sharp * (fresnel * 1.85 + 0.032) + env_soft * f0_lipid + catch_col) * lid_clip;
+        let mapped = spec_rgb / (vec3<f32>(1.0) + spec_rgb * 0.62);
         return vec4<f32>(mapped, 0.0);
     }
 
@@ -470,28 +473,30 @@ fn fs_cat_solid(in: CatVertexOut, @builtin(front_facing) is_front: bool) -> @loc
         let n_caustic = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(-dir_2d, 0.55), 0.78));
         let l_refr = refract(-l_local, n_dome, 1.0 / 1.376);
         let caustic_dot = clamp(dot(n_caustic, -l_refr), 0.0, 1.0);
-        let collarette = 0.52 + 0.82 * exp(-pow((radial_frac - 0.36) / 0.22, 2.0));
-        let caustic_band = pow(caustic_dot, 2.6) * collarette * smoothstep(0.0, 0.22, radial_frac) * 1.55;
-        let wrap_diff = clamp((dot(n_caustic, l_local) + 0.38) / 1.38, 0.0, 1.0);
+        let collarette = 0.56 + 0.84 * exp(-pow((radial_frac - 0.36) / 0.23, 2.0));
+        let caustic_band = pow(caustic_dot, 2.4) * collarette * smoothstep(0.0, 0.20, radial_frac) * 1.85;
+        let wrap_diff = clamp((dot(n_caustic, l_local) + 0.40) / 1.40, 0.0, 1.0);
 
-        let lid_upper = mix(-0.08, 0.74, eyelid_open);
-        let lid_lower = mix(-0.08, -0.70, eyelid_open);
+        let lid_upper = mix(-0.08, 0.72, eyelid_open);
+        let lid_lower = mix(-0.08, -0.72, eyelid_open);
         let eye_y = -base_uv.y;
         let upper_sh = smoothstep(lid_upper - 0.34, lid_upper + 0.04, eye_y);
-        let lower_sh = smoothstep(lid_lower + 0.22, lid_lower - 0.04, eye_y);
-        var lid_ao = (1.0 - 0.62 * upper_sh) * (1.0 - 0.26 * lower_sh);
-        lid_ao = lid_ao * mix(1.0, 0.66, smoothstep(0.74, 1.08, abs(base_uv.x)));
+        let lower_sh = smoothstep(lid_lower + 0.20, lid_lower - 0.05, eye_y);
+        var lid_ao = (1.0 - 0.54 * upper_sh) * (1.0 - 0.18 * lower_sh);
+        lid_ao = lid_ao * mix(1.0, 0.74, smoothstep(0.76, 1.08, abs(base_uv.x)));
 
-        let pupil_lip_ao = smoothstep(0.0, 0.08, sd_p);
+        let pupil_lip_ao = smoothstep(0.0, 0.07, sd_p);
         let limbus_mask = smoothstep(0.83, 0.96, r_iris) * (1.0 - smoothstep(0.99, 1.06, r_iris));
         let iris_mask = 1.0 - smoothstep(0.97, 1.04, r_iris);
 
-        let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, n_base.y * 0.5 + 0.5) * 0.34;
-        let key_sh = mix(0.32, 1.0, sample_shadow_pcf(in.light_clip, max(dot(n_base, l), 0.0), in.clip_pos.xy));
-        var iris_lit = iris_rgb * (ambient * 1.05 + u_frame.sun_color.rgb * key_sh * (wrap_diff * 0.88 + caustic_band));
-        iris_lit = iris_lit * mix(0.66, 1.0, pupil_lip_ao);
-        let limbus_col = vec3<f32>(0.03, 0.025, 0.02) * (ambient * 0.6 + u_frame.sun_color.rgb * 0.25);
-        iris_lit = mix(iris_lit, limbus_col, limbus_mask * 0.85);
+        let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, n_base.y * 0.5 + 0.5) * 0.36;
+        let ibl_iris = sample_room_window_ibl(n_base, 0.82) * 0.11;
+        let key_sh = mix(0.46, 1.0, sample_shadow_pcf(in.light_clip, max(dot(n_base, l), 0.0), in.clip_pos.xy));
+        var iris_lit = iris_rgb * (ambient * 1.30 + ibl_iris + u_frame.sun_color.rgb * key_sh * (wrap_diff * 0.82 + caustic_band));
+        iris_lit = iris_lit * mix(0.74, 1.0, pupil_lip_ao);
+        let limbus_tint = select(vec3<f32>(0.03, 0.025, 0.02), vec3<f32>(0.02, 0.045, 0.095), u_cat.breed_optics.w > 0.5);
+        let limbus_col = limbus_tint * (ambient * 0.80 + u_frame.sun_color.rgb * 0.30);
+        iris_lit = mix(iris_lit, limbus_col, limbus_mask * 0.82);
 
         let retro = pow(clamp(dot(v, l), 0.0, 1.0), 22.0);
         let dim_factor = 1.0 - smoothstep(0.22, 0.85, u_frame.sunbeam_size_and_lux.z);
@@ -533,54 +538,58 @@ fn fs_cat_solid(in: CatVertexOut, @builtin(front_facing) is_front: bool) -> @loc
     }
 
     let tbn = build_tangent_frame(n_base, dp1, dp2, duv1, duv2);
-    var n = normalize(n_base + (tbn[0] * n_sample_raw.x + tbn[1] * n_sample_raw.y) * 0.16);
-
     let nose_mask = clamp(in.fur_attr.z, 0.0, 1.0);
     let ear_sss = clamp(in.fur_attr.y, 0.0, 1.0);
+    let fur_len_solid = clamp(in.fur_attr.x * mix(0.65, 1.0, flow_tex.b), 0.0, 1.0);
+    let nrm_strength = mix(0.26, 0.55, smoothstep(0.10, 0.48, fur_len_solid)) * (1.0 - nose_mask * 0.65);
+    var n = normalize(n_base + (tbn[0] * n_sample_raw.x + tbn[1] * n_sample_raw.y) * nrm_strength);
+
     var base_albedo = tex_albedo;
     var nose_clearcoat = vec3<f32>(0.0);
 
     if (nose_mask > 0.01) {
         let cobble = cobblestone_nose(in.uv);
-        let n_pebble = normalize(n_base + (tbn[0] * cobble.x + tbn[1] * cobble.y) * 0.42);
+        let n_pebble = normalize(n_base + (tbn[0] * cobble.x + tbn[1] * cobble.y) * 0.48);
         n = normalize(mix(n, n_pebble, nose_mask));
         let wetness = clamp(u_cat.breed_optics.z, 0.35, 1.0);
-        let porosity = mix(1.0, 0.78, wetness * nose_mask);
-        base_albedo = base_albedo * porosity * mix(0.70, 1.0, cobble.z);
-        let coat_n = normalize(mix(n_base, n_pebble, 0.38));
+        let porosity = mix(1.0, 0.88, wetness * nose_mask);
+        base_albedo = base_albedo * porosity * mix(0.82, 1.0, cobble.z);
+        let coat_n = normalize(mix(n_base, n_pebble, 0.36));
         let ndv_c = clamp(dot(coat_n, v), 0.0, 1.0);
-        let f_nose = 0.025 + 0.975 * pow(1.0 - ndv_c, 5.0);
-        let key_ggx = ggx_spec(coat_n, v, l, 0.16) * 0.72;
-        let ibl_nose = sample_room_window_ibl(reflect(-v, coat_n), 0.16) * f_nose * 0.85;
-        nose_clearcoat = (u_frame.sun_color.rgb * key_ggx + ibl_nose) * nose_mask * (0.45 + 0.55 * wetness);
+        let f_nose = 0.032 + 0.968 * pow(1.0 - ndv_c, 5.0);
+        let key_ggx = ggx_spec(coat_n, v, l, 0.11) * 0.92 + ggx_spec(coat_n, v, l, 0.24) * 0.24;
+        let ibl_nose = sample_room_window_ibl(reflect(-v, coat_n), 0.11) * f_nose * 1.05;
+        nose_clearcoat = (u_frame.sun_color.rgb * key_ggx + ibl_nose) * nose_mask * (0.48 + 0.52 * wetness);
     }
 
     let n_dot_l = max(dot(n, l), 0.0);
-    let shadow_vis = sample_shadow_pcf(in.light_clip, n_dot_l, in.clip_pos.xy);
-    let shadow = mix(0.20, 1.0, shadow_vis);
-    let wrap_l = max((dot(n, l) + 0.42) / 1.42, 0.0);
+    let n_base_dot_l = max(dot(n_base, l), 0.0);
+    let shadow_vis = sample_shadow_pcf(in.light_clip, n_base_dot_l, in.clip_pos.xy);
+    let shadow = mix(0.24, 1.0, shadow_vis);
+    let wrap_l = max((dot(n, l) + 0.44) / 1.44, 0.0);
 
-    let hemi_w = n.y * 0.5 + 0.5;
-    let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, hemi_w) * 0.25;
-    let ibl_diff = sample_room_window_ibl(n, 0.90) * 0.16;
+    let n_amb = normalize(mix(n_base, n, 0.42));
+    let hemi_w = n_amb.y * 0.5 + 0.5;
+    let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, hemi_w) * 0.27;
+    let ibl_diff = sample_room_window_ibl(n_amb, 0.90) * 0.17;
 
     let lamp_vec = u_frame.lamp_pos_intensity.xyz - in.world_pos;
     let lamp_att = u_frame.lamp_pos_intensity.w / (1.0 + dot(lamp_vec, lamp_vec) * 1.15);
     let lamp_lit = vec3<f32>(1.0, 0.78, 0.48) * max(dot(n, normalize(lamp_vec)), 0.0) * lamp_att;
 
-    let ao_root = clamp(root_ao_tex * mix(0.96, 0.78, in.fur_attr.x), 0.26, 1.0);
-    let sat_albedo = pow(max(base_albedo, vec3<f32>(0.002)), vec3<f32>(1.0 + (1.0 - ao_root) * 0.36));
+    let ao_root = clamp(root_ao_tex * mix(0.96, 0.84, in.fur_attr.x), 0.40, 1.0);
+    let sat_albedo = pow(max(base_albedo, vec3<f32>(0.002)), vec3<f32>(1.0 + (1.0 - ao_root) * 0.26));
 
     let flow_ts = flow_tex.rg * 2.0 - vec2<f32>(1.0);
     let flow_w = normalize(tbn[0] * flow_ts.x + tbn[1] * flow_ts.y + n * 0.35);
     let h_vec = normalize(l + v);
     let coat_gloss = clamp(u_cat.tint_roughness.w, 0.1, 1.0);
     let agouti = clamp(u_cat.breed_optics.x, 0.0, 1.0);
-    let sheen_kk = kajiya_kay_lobe(flow_w, h_vec, mix(20.0, 40.0, coat_gloss))
-        * (0.012 + 0.022 * agouti) * shadow_vis * smoothstep(0.0, 0.30, n_dot_l) * (1.0 - nose_mask);
+    let sheen_kk = kajiya_kay_lobe(flow_w, h_vec, mix(22.0, 44.0, coat_gloss))
+        * (0.018 + 0.028 * agouti) * shadow_vis * smoothstep(0.0, 0.28, n_dot_l) * (1.0 - nose_mask);
 
     let rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.0)
-        * max(dot(n, r_dir) * 0.5 + 0.5, 0.0) * mix(0.25, 1.0, shadow_vis);
+        * max(dot(n, r_dir) * 0.5 + 0.5, 0.0) * mix(0.28, 1.0, shadow_vis);
 
     let ear_mel = clamp(u_cat.breed_optics.y, 0.18, 1.0);
     let sss_key = eval_feline_thin_sss(n, v, l, u_frame.sun_color.rgb, shadow_vis, ear_sss, ear_mel);
@@ -595,36 +604,93 @@ fn fs_cat_solid(in: CatVertexOut, @builtin(front_facing) is_front: bool) -> @loc
     return vec4<f32>(agx_tonemap(color, u_frame.exposure_and_sunbeam.x), 1.0);
 }
 
+fn eval_flow_strand_layer(
+    rel_uv: vec2<f32>,
+    f_dir: vec2<f32>,
+    p_dir: vec2<f32>,
+    phase: vec2<f32>,
+    shell_h: f32,
+    clump_h: f32,
+    clump_macro: f32,
+) -> vec2<f32> {
+    let along_freq = 175.0;
+    let across_freq = 620.0;
+    let flow_uv = vec2<f32>(
+        dot(rel_uv, f_dir) * along_freq,
+        dot(rel_uv, p_dir) * across_freq,
+    ) + phase;
+
+    let cell_id = floor(flow_uv);
+    let local = fract(flow_uv) - vec2<f32>(0.5, 0.5);
+    let rnd_h = hash21(cell_id);
+    let rnd_id = hash21(cell_id + vec2<f32>(7.3, 15.9));
+    let jitter = vec2<f32>(
+        (hash21(cell_id + vec2<f32>(13.7, 4.1)) - 0.5) * 0.24,
+        (hash21(cell_id + vec2<f32>(2.9, 19.3)) - 0.5) * 0.34,
+    );
+    let delta = local - jitter;
+
+    let w_along = mix(0.49, 0.34, shell_h);
+    let w_across = mix(0.46, 0.14, pow(shell_h, 1.05));
+    let d_aniso = length(vec2<f32>(delta.x / w_along, delta.y / w_across));
+
+    let max_h = mix(0.26, 1.0, rnd_h * 0.48 + clump_h * 0.28 + clump_macro * 0.24);
+    let inside_tip = 1.0 - smoothstep(max_h - 0.14, max_h + 0.05, shell_h);
+    let radial = 1.0 - smoothstep(0.32, 1.0, d_aniso);
+    return vec2<f32>(radial * inside_tip, rnd_id);
+}
+
 fn fur_strand_density_aa(
     combed_uv: vec2<f32>,
+    flow_ts: vec2<f32>,
     shell_h: f32,
     clump_h: f32,
     duv_x: vec2<f32>,
     duv_y: vec2<f32>,
 ) -> vec2<f32> {
-    let grid_scale = 340.0;
-    let cell_uv = combed_uv * grid_scale;
-    let fw_uv = max(length(duv_x), length(duv_y)) * grid_scale;
-    let alias_fade = smoothstep(0.35, 1.25, fw_uv);
+    let f_len = length(flow_ts);
+    let f_dir = select(vec2<f32>(0.0, 1.0), flow_ts / max(f_len, 1e-4), f_len > 1e-4);
+    let p_dir = vec2<f32>(-f_dir.y, f_dir.x);
 
-    let cell_id = floor(cell_uv);
-    let local = fract(cell_uv) - vec2<f32>(0.5, 0.5);
-    let rnd_h = hash21(cell_id);
-    let rnd_id = hash21(cell_id + vec2<f32>(7.3, 15.9));
-    let clump_id = floor(combed_uv * 96.0);
-    let clump_macro = hash21(clump_id);
-    let jitter = vec2<f32>(
-        hash21(cell_id + vec2<f32>(13.7, 4.1)) - 0.5,
-        hash21(cell_id + vec2<f32>(2.9, 19.3)) - 0.5,
-    ) * 0.34;
-    let d = length(local - jitter);
+    let along_freq = 175.0;
+    let across_freq = 620.0;
+    let dfx = vec2<f32>(dot(duv_x, f_dir) * along_freq, dot(duv_x, p_dir) * across_freq);
+    let dfy = vec2<f32>(dot(duv_y, f_dir) * along_freq, dot(duv_y, p_dir) * across_freq);
+    let fw_uv = max(length(dfx), length(dfy));
+    let alias_fade = smoothstep(0.55, 1.85, fw_uv);
 
-    let max_h = mix(0.24, 1.0, rnd_h * 0.52 + clump_h * 0.24 + clump_macro * 0.24);
-    let thickness = mix(0.60, 0.16, pow(shell_h, 1.08));
-    let inside_tip = 1.0 - smoothstep(max_h - 0.14, max_h + 0.06, shell_h);
-    let radial = 1.0 - smoothstep(thickness * 0.30, thickness, d);
-    let raw_strand = radial * inside_tip;
-    let avg_cov = clamp(mix(0.74, 0.15, shell_h) * (0.58 + 0.42 * clump_h), 0.0, 1.0);
+    let tile_freq = 28.0;
+    let tile_pos = combed_uv * tile_freq;
+    let base_cell = floor(tile_pos);
+    let f = fract(tile_pos);
+    let s = f * f * (vec2<f32>(3.0, 3.0) - 2.0 * f);
+
+    let c00 = base_cell;
+    let c10 = base_cell + vec2<f32>(1.0, 0.0);
+    let c01 = base_cell + vec2<f32>(0.0, 1.0);
+    let c11 = base_cell + vec2<f32>(1.0, 1.0);
+
+    let w00 = (1.0 - s.x) * (1.0 - s.y);
+    let w10 = s.x * (1.0 - s.y);
+    let w01 = (1.0 - s.x) * s.y;
+    let w11 = s.x * s.y;
+
+    let clump_macro = hash21(floor(combed_uv * 96.0));
+    let l00 = eval_flow_strand_layer(combed_uv - c00 / tile_freq, f_dir, p_dir, hash22(c00) * 37.0, shell_h, clump_h, clump_macro);
+    let l10 = eval_flow_strand_layer(combed_uv - c10 / tile_freq, f_dir, p_dir, hash22(c10) * 37.0, shell_h, clump_h, clump_macro);
+    let l01 = eval_flow_strand_layer(combed_uv - c01 / tile_freq, f_dir, p_dir, hash22(c01) * 37.0, shell_h, clump_h, clump_macro);
+    let l11 = eval_flow_strand_layer(combed_uv - c11 / tile_freq, f_dir, p_dir, hash22(c11) * 37.0, shell_h, clump_h, clump_macro);
+
+    let avg_raw = l00.x * w00 + l10.x * w10 + l01.x * w01 + l11.x * w11;
+    let w_norm = sqrt(max(w00 * w00 + w10 * w10 + w01 * w01 + w11 * w11, 0.25));
+    let mean_est = mix(0.36, 0.08, shell_h);
+    let raw_strand = clamp(mean_est + (avg_raw - mean_est) / w_norm, 0.0, 1.0);
+    let rnd_id = l00.y * w00 + l10.y * w10 + l01.y * w01 + l11.y * w11;
+    let avg_cov = clamp(
+        mix(0.46, 0.09, shell_h) * (0.48 + 0.52 * clump_h) * (0.70 + 0.30 * clump_macro),
+        0.0,
+        1.0,
+    );
     return vec2<f32>(mix(raw_strand, avg_cov, alias_fade), rnd_id);
 }
 
@@ -636,18 +702,22 @@ fn fs_cat_fur(in: CatVertexOut, @builtin(front_facing) is_front: bool) -> @locat
     let duv2 = dpdy(in.uv);
 
     let flow_tex = textureSample(t_flow_len, s_linear, in.uv);
+    let flow_smooth_rg = textureSampleBias(t_flow_len, s_linear, in.uv, 2.5).rg;
     let root_ao_tex = textureSample(t_root_ao, s_linear, in.uv).r;
     let shell_h = u_cat.fur_params.x;
     let fur_len = clamp(in.fur_attr.x * mix(0.65, 1.0, flow_tex.b), 0.0, 1.0);
+    let nose_mask = clamp(in.fur_attr.z, 0.0, 1.0);
 
     let flow_ts = flow_tex.rg * 2.0 - vec2<f32>(1.0);
-    let combed_uv = in.uv - flow_ts * (pow(shell_h, 1.45) * 0.0052 * fur_len);
+    let flow_basis = flow_smooth_rg * 2.0 - vec2<f32>(1.0);
+    let combed_uv = in.uv - flow_ts * (pow(shell_h, 1.45) * 0.0046 * fur_len);
     let tex_rgb = textureSampleGrad(t_albedo, s_linear, combed_uv, duv1, duv2).rgb;
 
-    let strand_pair = fur_strand_density_aa(combed_uv, shell_h, flow_tex.a, duv1, duv2);
-    let strand = strand_pair.x * smoothstep(0.08, 0.28, fur_len);
+    let strand_pair = fur_strand_density_aa(combed_uv, flow_basis, shell_h, flow_tex.a, duv1, duv2);
+    let face_taper = smoothstep(0.24, 0.55, fur_len) * (1.0 - smoothstep(0.02, 0.15, nose_mask));
+    let strand = strand_pair.x * face_taper;
     let rnd_id = strand_pair.y;
-    if (fur_len < 0.08 || strand < 0.035) {
+    if (fur_len < 0.24 || strand < 0.035) {
         discard;
     }
 
@@ -664,44 +734,45 @@ fn fs_cat_fur(in: CatVertexOut, @builtin(front_facing) is_front: bool) -> @locat
 
     let n_dot_l = max(dot(n, l), 0.0);
     let shadow_vis = sample_shadow_pcf(in.light_clip, n_dot_l, in.clip_pos.xy);
-    let shadow = mix(0.20, 1.0, shadow_vis);
+    let shadow = mix(0.24, 1.0, shadow_vis);
     let wrap_l = max((dot(n, l) + 0.52) / 1.52, 0.0);
     let kk_diff = sqrt(max(1.0 - dot(fiber_t, l) * dot(fiber_t, l), 0.0));
     let diff_term = mix(kk_diff, wrap_l, 0.65);
 
     let hemi_w = n.y * 0.5 + 0.5;
-    let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, hemi_w) * 0.25;
-    let ibl_diff = sample_room_window_ibl(n, 0.88) * 0.15;
+    let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, hemi_w) * 0.26;
+    let ibl_diff = sample_room_window_ibl(n, 0.88) * 0.16;
 
     let lamp_vec = u_frame.lamp_pos_intensity.xyz - in.world_pos;
     let lamp_att = u_frame.lamp_pos_intensity.w / (1.0 + dot(lamp_vec, lamp_vec) * 1.15);
     let lamp_lit = vec3<f32>(1.0, 0.78, 0.48) * max(dot(n, normalize(lamp_vec)), 0.0) * lamp_att;
 
-    let ao_total = clamp(mix(0.48, 1.0, root_ao_tex) * mix(0.58, 1.05, pow(shell_h, 0.80)), 0.30, 1.06);
-    let a_multi = pow(max(tex_rgb, vec3<f32>(0.002)), vec3<f32>(1.0 + (1.0 - clamp(ao_total, 0.0, 1.0)) * 0.40));
+    let ao_total = clamp(mix(0.68, 1.0, root_ao_tex) * mix(0.74, 1.06, pow(shell_h, 0.72)), 0.52, 1.06);
+    let a_multi = pow(max(tex_rgb, vec3<f32>(0.002)), vec3<f32>(1.0 + (1.0 - clamp(ao_total, 0.0, 1.0)) * 0.24));
 
     let shift_noise = (rnd_id - 0.5) * 0.20;
     let t_r = normalize(fiber_t + n * (shift_noise - 0.075));
     let t_trt = normalize(fiber_t + n * (shift_noise + 0.115));
     let coat_gloss = clamp(u_cat.tint_roughness.w, 0.1, 1.0);
     let agouti = clamp(u_cat.breed_optics.x, 0.0, 1.0);
-    let spec_mask = smoothstep(-0.08, 0.32, dot(n, l)) * shadow_vis * mix(0.32, 1.0, clamp(ao_total, 0.0, 1.0));
-    let spec_r = kajiya_kay_lobe(t_r, h_vec, mix(26.0, 52.0, coat_gloss)) * 0.018 * (0.65 + 0.50 * agouti);
-    let c_trt = mix(tex_rgb, pow(max(tex_rgb, vec3<f32>(0.002)), vec3<f32>(1.45)), 0.65);
+    let spec_mask = smoothstep(-0.08, 0.32, dot(n, l)) * shadow_vis * mix(0.45, 1.0, clamp(ao_total, 0.0, 1.0));
+    let spec_r = kajiya_kay_lobe(t_r, h_vec, mix(26.0, 52.0, coat_gloss)) * 0.020 * (0.65 + 0.50 * agouti);
+    let c_trt = mix(tex_rgb, pow(max(tex_rgb, vec3<f32>(0.002)), vec3<f32>(1.40)), 0.60);
     let spec_trt = c_trt * kajiya_kay_lobe(t_trt, h_vec, mix(10.0, 20.0, coat_gloss)) * (0.048 + 0.056 * rnd_id);
 
     let rim_mask = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 1.9);
-    let tt_back = pow(clamp(dot(v, normalize(-l + n * 0.35)), 0.0, 1.0), 3.2) * rim_mask * (0.25 + 0.75 * shell_h) * shadow_vis;
+    let tt_back = pow(clamp(dot(v, normalize(-l + n * 0.35)), 0.0, 1.0), 3.0) * rim_mask * (0.28 + 0.72 * shell_h) * shadow_vis;
     let c_tt = mix(tex_rgb, vec3<f32>(1.0), 0.30);
 
-    let rim_fill = rim_mask * max(dot(n, r_dir) * 0.5 + 0.5, 0.0) * (0.25 + 0.75 * shell_h) * 0.32;
+    let rim_fill = rim_mask * max(dot(n, r_dir) * 0.5 + 0.5, 0.0) * (0.28 + 0.72 * shell_h) * 0.34;
 
     let color = a_multi * ao_total * (ambient + ibl_diff + u_frame.sun_color.rgb * diff_term * shadow + lamp_lit)
               + u_frame.sun_color.rgb * (vec3<f32>(spec_r) + spec_trt) * spec_mask
-              + u_frame.sun_color.rgb * c_tt * tt_back * 0.40
-              + (a_multi * 0.62 + vec3<f32>(0.38)) * u_frame.rim_color.rgb * rim_fill;
+              + u_frame.sun_color.rgb * c_tt * tt_back * 0.42
+              + (a_multi * 0.64 + vec3<f32>(0.36)) * u_frame.rim_color.rgb * rim_fill;
 
-    let alpha = clamp(strand * mix(0.62, 0.22, shell_h), 0.0, 1.0);
+    let view_fade = smoothstep(0.14, 0.44, abs(dot(n, v)));
+    let alpha = clamp(strand * mix(0.42, 0.13, shell_h) * view_fade, 0.0, 1.0);
     return vec4<f32>(agx_tonemap(color, u_frame.exposure_and_sunbeam.x), alpha);
 }
 
@@ -709,11 +780,13 @@ fn fs_cat_fur(in: CatVertexOut, @builtin(front_facing) is_front: bool) -> @locat
 fn fs_cat_furcards(in: CatVertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let dp1 = dpdx(in.world_pos);
     let dp2 = dpdy(in.world_pos);
+    let duv1 = dpdx(in.uv);
+    let duv2 = dpdy(in.uv);
     let fur_scale = u_cat.fur_params.y;
     let plush = clamp((fur_scale - 0.80) / 0.55, 0.0, 1.0);
-    let zone_len = in.card_zone.x * mix(0.32, 0.96, plush)
-                 + in.card_zone.y * mix(0.24, 0.92, plush)
-                 + in.card_zone.z * mix(0.34, 1.00, plush);
+    let zone_len = in.card_zone.x * mix(0.38, 1.00, plush)
+                 + in.card_zone.y * mix(0.34, 1.00, plush)
+                 + in.card_zone.z * mix(0.42, 1.00, plush);
     let tip = clamp(1.0 - in.uv.y, 0.0, 1.0);
     let safe_zlen = max(zone_len, 0.08);
     let u_tip = clamp(tip / safe_zlen, 0.0, 0.995);
@@ -731,35 +804,63 @@ fn fs_cat_furcards(in: CatVertexOut, @builtin(front_facing) is_front: bool) -> @
     let geo_cross = cross(dp1, dp2);
     let geo_len = length(geo_cross);
     let geo_n = select(n, geo_cross / max(geo_len, 1e-6), geo_len > 1e-7);
-    let edge_soft = smoothstep(0.05, 0.24, abs(dot(geo_n, v)));
+    let edge_soft = smoothstep(0.04, 0.22, abs(dot(geo_n, v)));
     let tail_w = clamp(in.card_zone.z, 0.0, 1.0);
-    let zone_fade = smoothstep(0.08, 0.34, zone_len);
-    let alpha_w = mix(mix(0.58, 0.92, edge_soft), 0.86, tail_w);
-    let card_alpha = card_tex.a * zone_fade * alpha_w;
+    let zone_fade = smoothstep(0.08, 0.30, zone_len);
+    let root_feather = smoothstep(0.0, 0.05, u_tip);
+    let tip_feather = 1.0 - smoothstep(0.92, 0.996, u_tip);
+    let alpha_cov = pow(clamp(card_tex.a * 1.45, 0.0, 1.0), 0.62);
+    let alpha_w = mix(mix(0.62, 0.96, edge_soft), mix(0.76, 0.96, edge_soft), tail_w);
+    let card_alpha = clamp(alpha_cov * zone_fade * alpha_w * root_feather * tip_feather, 0.0, 1.0);
     if (zone_len < 0.08 || tip > safe_zlen || card_alpha < 0.04) {
         discard;
     }
 
     let card_luma = dot(card_tex.rgb, vec3<f32>(0.30, 0.59, 0.11));
     let ear_wisp = clamp(in.card_zone.x, 0.0, 1.0);
-    let base_col = mix(coat_rgb, vec3<f32>(0.84, 0.80, 0.75), ear_wisp * 0.58)
-        * mix(0.84, 1.08, card_luma);
-    let root_shade = clamp(mix(0.68, 1.06, pow(u_tip, 0.85)) * mix(0.62, 1.0, root_ao_tex), 0.38, 1.08);
+    let coat_luma = dot(coat_rgb, vec3<f32>(0.30, 0.59, 0.11));
+    let inner_ear_bright = smoothstep(0.07, 0.26, coat_luma);
+    let snowy_ear = vec3<f32>(0.92, 0.90, 0.86);
+    let base_col = mix(coat_rgb, snowy_ear, ear_wisp * 0.52 * inner_ear_bright)
+        * mix(0.90, 1.08, card_luma);
+    let root_shade = clamp(
+        mix(0.84, 1.05, pow(u_tip, 0.70)) * mix(0.80, 1.0, root_ao_tex),
+        0.68,
+        1.06,
+    );
 
     let n_dot_l = max(dot(n, l), 0.0);
     let shadow_vis = sample_shadow_pcf(in.light_clip, n_dot_l, in.clip_pos.xy);
-    let shadow = mix(0.20, 1.0, shadow_vis);
-    let wrap_l = max((dot(n, l) + 0.50) / 1.50, 0.0);
+    let shadow = mix(0.24, 1.0, shadow_vis);
+    let wrap_l = max((dot(n, l) + 0.52) / 1.52, 0.0);
     let hemi_w = n.y * 0.5 + 0.5;
-    let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, hemi_w) * 0.25;
-    let ibl_diff = sample_room_window_ibl(n, 0.88) * 0.15;
+    let ambient = mix(u_frame.ground_color.rgb, u_frame.sky_color.rgb, hemi_w) * 0.26;
+    let ibl_diff = sample_room_window_ibl(n, 0.88) * 0.16;
 
-    let sil_r = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 2.1);
-    let back_t = pow(clamp(dot(v, normalize(-l + n * 0.35)), 0.0, 1.0), 3.2) * sil_r * shadow_vis;
+    let lamp_vec = u_frame.lamp_pos_intensity.xyz - in.world_pos;
+    let lamp_att = u_frame.lamp_pos_intensity.w / (1.0 + dot(lamp_vec, lamp_vec) * 1.15);
+    let lamp_lit = vec3<f32>(1.0, 0.78, 0.48) * max(dot(n, normalize(lamp_vec)), 0.0) * lamp_att;
+
+    let tbn_card = build_tangent_frame(n, dp1, dp2, duv1, duv2);
+    let card_flow = normalize(-tbn_card[1] + n * 0.16);
+    let h_vec = normalize(l + v);
+    let coat_gloss = clamp(u_cat.tint_roughness.w, 0.1, 1.0);
+    let agouti = clamp(u_cat.breed_optics.x, 0.0, 1.0);
+    let t_r_card = normalize(card_flow - n * 0.06);
+    let t_trt_card = normalize(card_flow + n * 0.10);
+    let kk_mask = smoothstep(-0.08, 0.30, dot(n, l)) * shadow_vis * mix(0.45, 1.0, u_tip);
+    let spec_r_card = kajiya_kay_lobe(t_r_card, h_vec, mix(24.0, 48.0, coat_gloss))
+        * 0.022 * (0.70 + 0.45 * agouti);
+    let c_trt_card = mix(base_col, pow(max(base_col, vec3<f32>(0.002)), vec3<f32>(1.35)), 0.55);
+    let spec_trt_card = c_trt_card * kajiya_kay_lobe(t_trt_card, h_vec, mix(10.0, 20.0, coat_gloss)) * 0.058;
+
+    let sil_r = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 2.0);
+    let back_t = pow(clamp(dot(v, normalize(-l + n * 0.35)), 0.0, 1.0), 3.0) * sil_r * shadow_vis;
     let rim = sil_r * max(dot(n, r_dir) * 0.5 + 0.5, 0.0) * shadow;
-    let color = base_col * root_shade * (ambient + ibl_diff + u_frame.sun_color.rgb * wrap_l * shadow)
-              + base_col * u_frame.sun_color.rgb * back_t * 0.38
-              + base_col * u_frame.rim_color.rgb * rim * 0.28;
+    let color = base_col * root_shade * (ambient + ibl_diff + u_frame.sun_color.rgb * wrap_l * shadow + lamp_lit)
+              + u_frame.sun_color.rgb * (vec3<f32>(spec_r_card) + spec_trt_card) * kk_mask
+              + mix(base_col, vec3<f32>(1.0), 0.25) * u_frame.sun_color.rgb * back_t * 0.44
+              + mix(base_col, vec3<f32>(1.0), 0.22) * u_frame.rim_color.rgb * rim * 0.34;
 
     return vec4<f32>(agx_tonemap(color, u_frame.exposure_and_sunbeam.x), card_alpha);
 }

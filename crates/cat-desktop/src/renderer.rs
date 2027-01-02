@@ -10,7 +10,7 @@ use winit::window::Window;
 
 use crate::assets::{
     BREED_SPECS, CatPartKind, CatRigAsset, CatVertex, LoadedImageRgba, MAX_BONES,
-    load_iris_texture_in_dir, load_optional_v4_maps, load_rgba_image, load_texture_in_dir,
+    load_iris_texture_in_dir, load_optional_v4_aux_maps, load_rgba_image, load_texture_in_dir,
 };
 use crate::game::GameWorld;
 use crate::num::{
@@ -147,7 +147,7 @@ pub struct CatRenderer3d {
     linear_sampler: wgpu::Sampler,
     clamp_sampler: wgpu::Sampler,
     shared_views: CatSharedViews,
-    coat_views: Vec<wgpu::TextureView>,
+    coat_views: BTreeMap<usize, wgpu::TextureView>,
     iris_views: BTreeMap<String, wgpu::TextureView>,
     room_parts: Vec<GpuRoomPart>,
     cat_parts: Vec<GpuCatPart>,
@@ -177,6 +177,29 @@ impl CatRenderer3d {
         tex_dir: &Path,
         normal_path: &Path,
     ) -> Result<Self, String> {
+        Self::new_headless_internal(width, height, rig, tex_dir, normal_path, None)
+    }
+
+    pub fn new_headless_for_breed(
+        width: u32,
+        height: u32,
+        rig: CatRigAsset,
+        tex_dir: &Path,
+        normal_path: &Path,
+        breed_idx: usize,
+    ) -> Result<Self, String> {
+        let clamped = breed_idx.min(BREED_SPECS.len().saturating_sub(1));
+        Self::new_headless_internal(width, height, rig, tex_dir, normal_path, Some(clamped))
+    }
+
+    fn new_headless_internal(
+        width: u32,
+        height: u32,
+        rig: CatRigAsset,
+        tex_dir: &Path,
+        normal_path: &Path,
+        breed_filter: Option<usize>,
+    ) -> Result<Self, String> {
         let clamped_w = width.max(1);
         let clamped_h = height.max(1);
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -195,6 +218,7 @@ impl CatRenderer3d {
             rig,
             tex_dir,
             normal_path,
+            breed_filter,
         })
     }
 
@@ -235,6 +259,7 @@ impl CatRenderer3d {
             rig,
             tex_dir,
             normal_path,
+            breed_filter: None,
         })
     }
 
@@ -268,7 +293,13 @@ impl CatRenderer3d {
             &samplers.shadow_sampler,
         );
         let pipes = create_render_pipelines(&device, &layouts, target.color_format);
-        let textures = upload_all_textures(&device, &queue, target.tex_dir, target.normal_path)?;
+        let textures = upload_all_textures(
+            &device,
+            &queue,
+            target.tex_dir,
+            target.normal_path,
+            target.breed_filter,
+        )?;
         let room_parts = upload_room_parts(
             &device,
             &layouts,
@@ -360,8 +391,8 @@ impl CatRenderer3d {
         let spec = BREED_SPECS.get(breed_idx).unwrap_or(&BREED_SPECS[0]);
         let Some(coat_v) = self
             .coat_views
-            .get(breed_idx)
-            .or_else(|| self.coat_views.first())
+            .get(&breed_idx)
+            .or_else(|| self.coat_views.values().next())
         else {
             return;
         };
@@ -961,64 +992,80 @@ fn compute_snapped_shadow_vp(cat_pos: Vec3, sun_dir: Vec3) -> Mat4 {
     light_proj * light_view
 }
 
-fn generate_mip_chain_rgba(img: &LoadedImageRgba, srgb: bool) -> Vec<(u32, u32, Vec<u8>)> {
-    let mut mips = Vec::new();
-    let mut cur_w = img.width.max(1);
-    let mut cur_h = img.height.max(1);
-    let mut cur_data = img.rgba.clone();
-    mips.push((cur_w, cur_h, cur_data.clone()));
+#[must_use]
+pub const fn mip_level_count_for(width: u32, height: u32) -> u32 {
+    let max_dim = if width >= height { width } else { height };
+    let clamped = if max_dim == 0 { 1 } else { max_dim };
+    clamped.ilog2() + 1
+}
 
-    while cur_w > 1 || cur_h > 1 {
-        let next_w = (cur_w / 2).max(1);
-        let next_h = (cur_h / 2).max(1);
-        let dst_width = u32_to_usize_sat(next_w);
-        let dst_height = u32_to_usize_sat(next_h);
-        let src_width = u32_to_usize_sat(cur_w);
-        let src_height = u32_to_usize_sat(cur_h);
-        let mut next_data = Vec::with_capacity(dst_width * dst_height * 4);
-        for y in 0..dst_height {
-            let sy0 = (y * 2).min(src_height - 1);
-            let sy1 = (sy0 + 1).min(src_height - 1);
-            for x in 0..dst_width {
-                let sx0 = (x * 2).min(src_width - 1);
-                let sx1 = (sx0 + 1).min(src_width - 1);
-                let coords = [(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)];
-                let mut acc = [0.0_f32; 4];
-                for (sx, sy) in coords {
-                    let base = (sy * src_width + sx) * 4;
-                    let r = cur_data.get(base).copied().unwrap_or(0);
-                    let g = cur_data.get(base + 1).copied().unwrap_or(0);
-                    let b = cur_data.get(base + 2).copied().unwrap_or(0);
-                    let a = cur_data.get(base + 3).copied().unwrap_or(255);
-                    if srgb {
-                        acc[0] += srgb_u8_to_linear(r);
-                        acc[1] += srgb_u8_to_linear(g);
-                        acc[2] += srgb_u8_to_linear(b);
-                    } else {
-                        acc[0] += f32::from(r) / 255.0;
-                        acc[1] += f32::from(g) / 255.0;
-                        acc[2] += f32::from(b) / 255.0;
-                    }
-                    acc[3] += f32::from(a) / 255.0;
-                }
-                if srgb {
-                    next_data.push(linear_to_srgb_u8(acc[0] * 0.25));
-                    next_data.push(linear_to_srgb_u8(acc[1] * 0.25));
-                    next_data.push(linear_to_srgb_u8(acc[2] * 0.25));
-                } else {
-                    next_data.push(unit_f32_to_u8(acc[0] * 0.25));
-                    next_data.push(unit_f32_to_u8(acc[1] * 0.25));
-                    next_data.push(unit_f32_to_u8(acc[2] * 0.25));
-                }
-                next_data.push(unit_f32_to_u8(acc[3] * 0.25));
-            }
-        }
-        mips.push((next_w, next_h, next_data.clone()));
-        cur_w = next_w;
-        cur_h = next_h;
-        cur_data = next_data;
+fn build_srgb_to_linear_lut() -> [f32; 256] {
+    let mut lut = [0.0_f32; 256];
+    for (idx, slot) in lut.iter_mut().enumerate() {
+        let byte = u8::try_from(idx).unwrap_or(u8::MAX);
+        *slot = srgb_u8_to_linear(byte);
     }
-    mips
+    lut
+}
+
+fn downsample_rgba_2x(
+    src_w: u32,
+    src_h: u32,
+    src_data: &[u8],
+    srgb: bool,
+    srgb_lut: &[f32; 256],
+) -> (u32, u32, Vec<u8>) {
+    let next_w = (src_w / 2).max(1);
+    let next_h = (src_h / 2).max(1);
+    let dst_width = u32_to_usize_sat(next_w);
+    let dst_height = u32_to_usize_sat(next_h);
+    let src_width = u32_to_usize_sat(src_w.max(1));
+    let src_height = u32_to_usize_sat(src_h.max(1));
+    let mut next_data = Vec::with_capacity(dst_width * dst_height * 4);
+    for y in 0..dst_height {
+        let sy0 = (y * 2).min(src_height - 1);
+        let sy1 = (sy0 + 1).min(src_height - 1);
+        let row0 = sy0 * src_width;
+        let row1 = sy1 * src_width;
+        for x in 0..dst_width {
+            let sx0 = (x * 2).min(src_width - 1);
+            let sx1 = (sx0 + 1).min(src_width - 1);
+            let bases = [
+                (row0 + sx0) * 4,
+                (row0 + sx1) * 4,
+                (row1 + sx0) * 4,
+                (row1 + sx1) * 4,
+            ];
+            let mut acc = [0.0_f32; 4];
+            for base in bases {
+                let r = src_data.get(base).copied().unwrap_or(0);
+                let g = src_data.get(base + 1).copied().unwrap_or(0);
+                let b = src_data.get(base + 2).copied().unwrap_or(0);
+                let a = src_data.get(base + 3).copied().unwrap_or(255);
+                if srgb {
+                    acc[0] += srgb_lut.get(usize::from(r)).copied().unwrap_or(0.0);
+                    acc[1] += srgb_lut.get(usize::from(g)).copied().unwrap_or(0.0);
+                    acc[2] += srgb_lut.get(usize::from(b)).copied().unwrap_or(0.0);
+                } else {
+                    acc[0] += f32::from(r) / 255.0;
+                    acc[1] += f32::from(g) / 255.0;
+                    acc[2] += f32::from(b) / 255.0;
+                }
+                acc[3] += f32::from(a) / 255.0;
+            }
+            if srgb {
+                next_data.push(linear_to_srgb_u8(acc[0] * 0.25));
+                next_data.push(linear_to_srgb_u8(acc[1] * 0.25));
+                next_data.push(linear_to_srgb_u8(acc[2] * 0.25));
+            } else {
+                next_data.push(unit_f32_to_u8(acc[0] * 0.25));
+                next_data.push(unit_f32_to_u8(acc[1] * 0.25));
+                next_data.push(unit_f32_to_u8(acc[2] * 0.25));
+            }
+            next_data.push(unit_f32_to_u8(acc[3] * 0.25));
+        }
+    }
+    (next_w, next_h, next_data)
 }
 
 fn usize_to_u64(v: usize) -> u64 {
@@ -1127,17 +1174,24 @@ fn upload_rgba_texture(
     label: &str,
     img: &LoadedImageRgba,
     srgb: bool,
-) -> wgpu::TextureView {
+) -> Result<wgpu::TextureView, String> {
+    let width = img.width.max(1);
+    let height = img.height.max(1);
+    let max_dim = device.limits().max_texture_dimension_2d;
+    if width > max_dim || height > max_dim {
+        return Err(format!(
+            "texture {label} ({width}x{height}) exceeds GPU max_texture_dimension_2d ({max_dim})"
+        ));
+    }
     let format = if srgb {
         wgpu::TextureFormat::Rgba8UnormSrgb
     } else {
         wgpu::TextureFormat::Rgba8Unorm
     };
-    let mips = generate_mip_chain_rgba(img, srgb);
-    let mip_level_count = usize_to_u32_sat(mips.len()).max(1);
+    let mip_level_count = mip_level_count_for(width, height);
     let size = wgpu::Extent3d {
-        width: img.width.max(1),
-        height: img.height.max(1),
+        width,
+        height,
         depth_or_array_layers: 1,
     };
     let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -1150,28 +1204,44 @@ fn upload_rgba_texture(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    for (level, (mw, mh, data)) in mips.iter().enumerate() {
+
+    let write_level = |level: u32, mw: u32, mh: u32, data: &[u8]| {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &tex,
-                mip_level: usize_to_u32_sat(level),
+                mip_level: level,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
             data,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(*mw * 4),
-                rows_per_image: Some(*mh),
+                bytes_per_row: Some(mw * 4),
+                rows_per_image: Some(mh),
             },
             wgpu::Extent3d {
-                width: *mw,
-                height: *mh,
+                width: mw,
+                height: mh,
                 depth_or_array_layers: 1,
             },
         );
+    };
+
+    write_level(0, width, height, &img.rgba);
+    let srgb_lut = build_srgb_to_linear_lut();
+    let mut cur_w = width;
+    let mut cur_h = height;
+    let mut owned_prev: Option<Vec<u8>> = None;
+    for level in 1..mip_level_count {
+        let src_slice = owned_prev.as_deref().unwrap_or(img.rgba.as_slice());
+        let (next_w, next_h, next_data) =
+            downsample_rgba_2x(cur_w, cur_h, src_slice, srgb, &srgb_lut);
+        write_level(level, next_w, next_h, &next_data);
+        cur_w = next_w;
+        cur_h = next_h;
+        owned_prev = Some(next_data);
     }
-    tex.create_view(&wgpu::TextureViewDescriptor::default())
+    Ok(tex.create_view(&wgpu::TextureViewDescriptor::default()))
 }
 
 fn create_screen_targets(
@@ -1276,6 +1346,7 @@ struct InitTarget<'a> {
     rig: CatRigAsset,
     tex_dir: &'a Path,
     normal_path: &'a Path,
+    breed_filter: Option<usize>,
 }
 
 struct SamplersAndShadow {
@@ -1314,7 +1385,7 @@ struct RenderPipelines {
 
 struct UploadedTextures {
     shared_views: CatSharedViews,
-    coat_views: Vec<wgpu::TextureView>,
+    coat_views: BTreeMap<usize, wgpu::TextureView>,
     iris_views: BTreeMap<String, wgpu::TextureView>,
     room_tex_map: BTreeMap<u8, wgpu::TextureView>,
 }
@@ -1383,7 +1454,7 @@ fn create_shadow_and_samplers(device: &wgpu::Device) -> SamplersAndShadow {
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::FilterMode::Linear,
-        anisotropy_clamp: 8,
+        anisotropy_clamp: 16,
         ..Default::default()
     });
     let clamp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1393,7 +1464,7 @@ fn create_shadow_and_samplers(device: &wgpu::Device) -> SamplersAndShadow {
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::FilterMode::Linear,
-        anisotropy_clamp: 8,
+        anisotropy_clamp: 16,
         ..Default::default()
     });
     SamplersAndShadow {
@@ -1825,39 +1896,60 @@ fn upload_all_textures(
     queue: &wgpu::Queue,
     tex_dir: &Path,
     normal_path: &Path,
+    breed_filter: Option<usize>,
 ) -> Result<UploadedTextures, String> {
     let normal_img = load_rgba_image(normal_path)?;
-    let v4_maps = load_optional_v4_maps(tex_dir, Some(&normal_img));
+    let aux_maps = load_optional_v4_aux_maps(tex_dir);
     let shared_views = CatSharedViews {
-        normal: upload_rgba_texture(device, queue, "cat_clump_nrm", &v4_maps.clump_nrm, false),
-        flow_len: upload_rgba_texture(device, queue, "cat_flow_len", &v4_maps.flow_len, false),
-        root_ao: upload_rgba_texture(device, queue, "cat_root_ao", &v4_maps.root_ao, false),
+        normal: upload_rgba_texture(device, queue, "cat_clump_nrm", &normal_img, false)?,
+        flow_len: upload_rgba_texture(device, queue, "cat_flow_len", &aux_maps.flow_len, false)?,
+        root_ao: upload_rgba_texture(device, queue, "cat_root_ao", &aux_maps.root_ao, false)?,
         fur_card: upload_rgba_texture(
             device,
             queue,
             "fur_card_atlas",
-            &v4_maps.fur_card_atlas,
+            &aux_maps.fur_card_atlas,
             false,
-        ),
+        )?,
     };
 
-    let mut coat_views = Vec::with_capacity(BREED_SPECS.len());
-    for spec in &BREED_SPECS {
-        let img = load_texture_in_dir(tex_dir, spec.coat_file)?;
-        coat_views.push(upload_rgba_texture(device, queue, spec.id, &img, true));
+    let mut coat_views = BTreeMap::new();
+    let mut iris_names = Vec::new();
+    if let Some(target_idx) = breed_filter {
+        let clamped = target_idx.min(BREED_SPECS.len().saturating_sub(1));
+        if let Some(spec) = BREED_SPECS.get(clamped) {
+            let img = load_texture_in_dir(tex_dir, spec.coat_file)?;
+            coat_views.insert(
+                clamped,
+                upload_rgba_texture(device, queue, spec.id, &img, true)?,
+            );
+            iris_names.push(spec.iris_left);
+            if spec.iris_right != spec.iris_left {
+                iris_names.push(spec.iris_right);
+            }
+        }
+    } else {
+        for (idx, spec) in BREED_SPECS.iter().enumerate() {
+            let img = load_texture_in_dir(tex_dir, spec.coat_file)?;
+            coat_views.insert(
+                idx,
+                upload_rgba_texture(device, queue, spec.id, &img, true)?,
+            );
+        }
+        iris_names.extend_from_slice(&[
+            "iris_blue.png",
+            "iris_copper.png",
+            "iris_gold.png",
+            "iris_emerald.png",
+        ]);
     }
 
     let mut iris_views = BTreeMap::new();
-    for fname in [
-        "iris_blue.png",
-        "iris_copper.png",
-        "iris_gold.png",
-        "iris_emerald.png",
-    ] {
+    for fname in iris_names {
         let img = load_iris_texture_in_dir(tex_dir, fname)?;
         iris_views.insert(
             fname.to_owned(),
-            upload_rgba_texture(device, queue, fname, &img, true),
+            upload_rgba_texture(device, queue, fname, &img, true)?,
         );
     }
 
@@ -1874,7 +1966,7 @@ fn upload_all_textures(
         let img = generate_room_texture(kind);
         room_tex_map.insert(
             id,
-            upload_rgba_texture(device, queue, "room_tex", &img, true),
+            upload_rgba_texture(device, queue, "room_tex", &img, true)?,
         );
     }
 
@@ -1976,11 +2068,13 @@ fn upload_cat_and_fur(
 ) -> Result<(Vec<GpuCatPart>, Vec<FurShellDraw>), String> {
     let default_coat = textures
         .coat_views
-        .first()
+        .values()
+        .next()
         .ok_or_else(|| "missing default breed coat texture".to_owned())?;
     let default_iris = textures
         .iris_views
         .get("iris_blue.png")
+        .or_else(|| textures.iris_views.values().next())
         .ok_or_else(|| "missing default iris texture".to_owned())?;
 
     let mut cat_parts = Vec::new();

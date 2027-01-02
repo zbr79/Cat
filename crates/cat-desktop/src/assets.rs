@@ -697,8 +697,34 @@ pub fn default_fur_card_atlas() -> LoadedImageRgba {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct OptionalV4AuxMaps {
+    pub flow_len: LoadedImageRgba,
+    pub root_ao: LoadedImageRgba,
+    pub fur_card_atlas: LoadedImageRgba,
+}
+
+#[must_use]
+pub fn load_optional_v4_aux_maps(tex_dir: &Path) -> OptionalV4AuxMaps {
+    let flow_len = load_texture_in_dir(tex_dir, "cat_flow_len_1k.png")
+        .unwrap_or_else(|_| default_flow_len_map());
+    let root_ao = load_texture_in_dir(tex_dir, "cat_root_ao_1k.png")
+        .unwrap_or_else(|_| default_root_ao_map());
+    let fur_card_atlas = load_texture_in_dir(tex_dir, "fur_card_atlas.png")
+        .or_else(|_| load_texture_in_dir(tex_dir, "fur_card_sheet.png"))
+        .unwrap_or_else(|_| default_fur_card_atlas());
+    OptionalV4AuxMaps {
+        flow_len,
+        root_ao,
+        fur_card_atlas,
+    }
+}
+
 pub fn resolve_glb_path(asset_dir: &Path) -> Result<PathBuf, String> {
     let candidates = [
+        asset_dir.join("cat_v5_desktop.glb"),
+        asset_dir.join("cat_v5_hero.glb"),
+        asset_dir.join("cat_v5.glb"),
         asset_dir.join("cat_v4_desktop.glb"),
         asset_dir.join("cat_v4_living.glb"),
         asset_dir.join("cat_v4.glb"),
